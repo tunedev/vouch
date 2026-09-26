@@ -1,0 +1,353 @@
+#!/usr/bin/env bash
+#
+# review-pr - review a GitHub pull request with a code knowledge graph plus an LLM.
+#
+# Usage: review-pr [PR_NUMBER] [flags]
+#
+# Flags:
+#   --post        publish the review to the PR as a single comment (creates or
+#                 edits the marked comment; never posted without this flag)
+#   --refresh     ignore any cached review for this head SHA and re-run
+#   --no-graph    skip GitNexus entirely; review the diff alone
+#   --brief-only  build and print the review brief, then exit (no LLM call)
+#   -h, --help    show this help
+#
+# Env:
+#   PRCHECK_HOME  root for clones, briefs and cached reviews (default: ~/.prcheck)
+
+set -euo pipefail
+
+PRCHECK_HOME="${PRCHECK_HOME:-$HOME/.prcheck}"
+MARKER="<!-- prcheck:marker -->"
+
+POST=0
+REFRESH=0
+NO_GRAPH=0
+BRIEF_ONLY=0
+PR_ARG=""
+
+log() { printf '[review-pr] %s\n' "$*" >&2; }
+die() { printf '[review-pr] ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --post) POST=1 ;;
+            --refresh) REFRESH=1 ;;
+            --no-graph) NO_GRAPH=1 ;;
+            --brief-only) BRIEF_ONLY=1 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "unknown flag: $1 (see --help)" ;;
+            *)
+                [ -n "$PR_ARG" ] && die "unexpected extra argument: $1"
+                PR_ARG="$1"
+                ;;
+        esac
+        shift
+    done
+}
+
+check_deps() {
+    local missing=()
+    for cmd in gh jq git gitnexus claude; do
+        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+    done
+    [ ${#missing[@]} -eq 0 ] || die "missing required tools: ${missing[*]}"
+
+    gh auth status >/dev/null 2>&1 || die "gh is not authenticated. Run: gh auth login"
+}
+
+# Resolve owner, repo, number, head sha, base sha, title, body for the target PR.
+# Sets: PR_OWNER PR_REPO PR_NUMBER PR_HEAD_SHA PR_BASE_SHA PR_BASE_REF PR_TITLE PR_BODY PR_URL
+resolve_pr() {
+    local json
+    if [ -n "$PR_ARG" ]; then
+        json=$(gh pr view "$PR_ARG" --json number,title,body,url,headRefOid,baseRefOid,baseRefName,state 2>&1) \
+            || die "gh pr view $PR_ARG failed: $json"
+    else
+        json=$(gh pr view --json number,title,body,url,headRefOid,baseRefOid,baseRefName,state 2>&1) \
+            || die "no PR argument given and no PR found for the current branch: $json"
+    fi
+
+    PR_URL=$(jq -r '.url' <<<"$json")
+    PR_OWNER=$(awk -F/ '{print $4}' <<<"$PR_URL")
+    PR_REPO=$(awk -F/ '{print $5}' <<<"$PR_URL")
+    PR_NUMBER=$(jq -r '.number' <<<"$json")
+    PR_HEAD_SHA=$(jq -r '.headRefOid' <<<"$json")
+    PR_BASE_SHA=$(jq -r '.baseRefOid' <<<"$json")
+    PR_BASE_REF=$(jq -r '.baseRefName' <<<"$json")
+    PR_TITLE=$(jq -r '.title' <<<"$json")
+    PR_BODY=$(jq -r '.body' <<<"$json")
+
+    [ -n "$PR_OWNER" ] && [ -n "$PR_REPO" ] || die "could not parse owner/repo from PR url: $PR_URL"
+
+    log "PR #$PR_NUMBER: $PR_TITLE ($PR_OWNER/$PR_REPO, head ${PR_HEAD_SHA:0:12})"
+}
+
+# Clone-or-fetch the mirror this tool owns, check out the PR head.
+# Never touches the user's current working tree.
+ensure_mirror() {
+    MIRROR_DIR="$PRCHECK_HOME/repos/$PR_OWNER/$PR_REPO"
+    if [ ! -d "$MIRROR_DIR/.git" ]; then
+        log "cloning mirror into $MIRROR_DIR"
+        mkdir -p "$(dirname "$MIRROR_DIR")"
+        git clone --quiet "https://github.com/$PR_OWNER/$PR_REPO.git" "$MIRROR_DIR"
+    else
+        log "fetching mirror updates"
+        git -C "$MIRROR_DIR" fetch --quiet origin
+    fi
+    # Belt and suspenders: pull the exact commits by SHA in case they are not
+    # yet reachable from a fetched branch (e.g. a PR from a stale fork state).
+    git -C "$MIRROR_DIR" fetch --quiet origin "$PR_HEAD_SHA" "$PR_BASE_SHA" 2>/dev/null || true
+    git -C "$MIRROR_DIR" checkout --quiet --detach "$PR_HEAD_SHA"
+}
+
+# Index the mirror with GitNexus, only if missing or stale.
+ensure_index() {
+    GITNEXUS_ALIAS="${PR_OWNER}__${PR_REPO}"
+    local status_out
+    status_out=$(cd "$MIRROR_DIR" && gitnexus status 2>&1) || true
+
+    if echo "$status_out" | grep -qi "not.*indexed\|no.*index\|Run: gitnexus analyze"; then
+        log "indexing $GITNEXUS_ALIAS (first run)"
+        local t0 t1
+        t0=$(date +%s)
+        (cd "$MIRROR_DIR" && gitnexus analyze --name "$GITNEXUS_ALIAS" --index-only) >&2
+        t1=$(date +%s)
+        log "indexing took $((t1 - t0))s"
+    elif echo "$status_out" | grep -qi "stale"; then
+        log "re-indexing $GITNEXUS_ALIAS (stale)"
+        local t0 t1
+        t0=$(date +%s)
+        (cd "$MIRROR_DIR" && gitnexus analyze --name "$GITNEXUS_ALIAS" -f --index-only) >&2
+        t1=$(date +%s)
+        log "re-indexing took $((t1 - t0))s"
+    else
+        log "index is up to date"
+    fi
+}
+
+# Emit named-risk bullets for one changed symbol's dependents.
+# Args: symbol_type symbol_name symbol_file
+emit_symbol_risks() {
+    local sym_type="$1" sym_name="$2" sym_file="$3"
+    local result
+    result=$(cd "$MIRROR_DIR" && gitnexus impact "$sym_name" -r "$GITNEXUS_ALIAS" \
+        -f "$sym_file" --direction upstream --depth 2 --limit 5 2>&1) || {
+        echo "- NOTE: impact analysis failed for \`$sym_name\` ($sym_file): $result"
+        return
+    }
+
+    if ! jq -e . >/dev/null 2>&1 <<<"$result"; then
+        echo "- NOTE: impact analysis returned no usable data for \`$sym_name\` ($sym_file)"
+        return
+    fi
+
+    if [ "$(jq -r '.status // empty' <<<"$result")" = "ambiguous" ]; then
+        echo "- NOTE: \`$sym_name\` is ambiguous in the graph ($(jq -r '.totalCandidates' <<<"$result") candidates); named-risk analysis skipped for it."
+        return
+    fi
+
+    local dep_count
+    dep_count=$(jq -r '(.byDepth."1" // []) | length' <<<"$result")
+    if [ "$dep_count" -eq 0 ]; then
+        echo "- CLEAN (graph): no direct callers/dependents found for \`$sym_type $sym_name\` ($sym_file) — changing it should be locally contained."
+        return
+    fi
+
+    jq -r --arg symtype "$sym_type" --arg symname "$sym_name" --arg symfile "$sym_file" '
+        (.byDepth."1" // [])[] |
+        "- RISK: `\(.name)` in `\(.filePath)` depends on changed \($symtype) `\($symname)` (\(.relationType), confidence \(.confidence)) — verify the change to `\($symname)` still satisfies what `\(.name)` expects here; look for a broken signature, changed return shape, or removed behavior."
+    ' <<<"$result"
+}
+
+# Build graph facts: detect-changes summary plus named risks per changed symbol.
+# Writes to stdout.
+graph_facts() {
+    local detect_out
+    detect_out=$(cd "$MIRROR_DIR" && gitnexus detect-changes -r "$GITNEXUS_ALIAS" \
+        -s compare -b "$PR_BASE_SHA" -l 8 2>&1) || {
+        echo "GitNexus detect-changes failed: $detect_out"
+        return
+    }
+
+    echo "### detect-changes (base $PR_BASE_SHA -> head $PR_HEAD_SHA, capped at 8 symbols)"
+    echo '```'
+    echo "$detect_out"
+    echo '```'
+    echo
+
+    # Parse "  Type Name -> FilePath" lines out of the detect-changes text.
+    local changed_lines
+    changed_lines=$(echo "$detect_out" | awk -F' → ' 'NF==2 && /^  [A-Za-z]/')
+    [ -n "$changed_lines" ] || { echo "No changed symbols resolved in the graph."; return; }
+
+    local max_symbols=5
+    local n=0
+    local total
+    total=$(echo "$changed_lines" | wc -l)
+
+    echo "### Named risks (dependents of changed symbols, upstream depth 2, capped at $max_symbols symbols)"
+    while IFS= read -r line; do
+        n=$((n + 1))
+        [ "$n" -gt "$max_symbols" ] && break
+        local head_part file_part sym_type sym_name
+        head_part=$(awk -F' → ' '{print $1}' <<<"$line")
+        file_part=$(awk -F' → ' '{print $2}' <<<"$line")
+        sym_type=$(awk '{print $1}' <<<"$head_part")
+        sym_name=$(awk '{$1=""; print $0}' <<<"$head_part" | xargs)
+        emit_symbol_risks "$sym_type" "$sym_name" "$file_part"
+    done <<<"$changed_lines"
+
+    if [ "$total" -gt "$max_symbols" ]; then
+        echo "- (capped: $((total - max_symbols)) more changed symbols were not drilled into for named risks)"
+    fi
+}
+
+# Find the most recent prior review for this PR, if one exists at a different SHA.
+find_previous_review() {
+    local dir="$PRCHECK_HOME/reviews/$PR_OWNER/$PR_REPO/$PR_NUMBER"
+    [ -d "$dir" ] || return 0
+    ls -t "$dir"/*.md 2>/dev/null | grep -v "/${PR_HEAD_SHA}\.md$" | head -n1 || true
+}
+
+# Build the review brief and write it under briefs/. Sets BRIEF_PATH.
+build_brief() {
+    BRIEF_PATH="$PRCHECK_HOME/briefs/$PR_OWNER/$PR_REPO/$PR_NUMBER/${PR_HEAD_SHA}.md"
+    mkdir -p "$(dirname "$BRIEF_PATH")"
+
+    local diff
+    diff=$(cd "$MIRROR_DIR" && git diff "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+
+    local prev_review
+    prev_review=$(find_previous_review)
+
+    {
+        echo "# Review brief: $PR_OWNER/$PR_REPO PR #$PR_NUMBER"
+        echo
+        echo "Title: $PR_TITLE"
+        echo "URL: $PR_URL"
+        echo "Base: $PR_BASE_REF ($PR_BASE_SHA)"
+        echo "Head: $PR_HEAD_SHA"
+        echo
+        echo "## PR description"
+        echo "$PR_BODY"
+        echo
+        echo "## Diff"
+        echo '```diff'
+        echo "$diff"
+        echo '```'
+        echo
+
+        if [ "$NO_GRAPH" -eq 0 ]; then
+            echo "## Graph facts (GitNexus)"
+            graph_facts
+            echo
+        else
+            echo "## Graph facts"
+            echo "Skipped (--no-graph)."
+            echo
+        fi
+
+        if [ -n "$prev_review" ]; then
+            echo "## Previous review (baseline for this PR at an earlier head SHA)"
+            echo "Report what is new, what is still open, and what has been addressed since this review,"
+            echo "rather than re-raising everything from scratch."
+            echo
+            cat "$prev_review"
+            echo
+        fi
+
+        cat <<'EOF'
+## Review instructions
+
+You are reviewing the pull request above. Follow this discipline:
+
+- Verify every claim in the PR description against the actual diff. Do not trust
+  the description; check it.
+- Use the graph facts (detect-changes, named risks) as leads, not verdicts. Confirm
+  each one by reading the relevant diff hunk before reporting it.
+- Categorize every finding by severity:
+  - Important: the change cannot be trusted until this is fixed.
+  - Minor: polish, style, or a non-blocking improvement.
+- Every finding must state: file:line, what is wrong, why it matters, and a
+  concrete failure scenario (what breaks, and how it would surface).
+- State plainly what you checked and found clean. Do not only list problems.
+- Never pre-judge or suppress a finding because the PR description claims it was
+  handled. If a "named risk" from the graph facts is not actually a problem after
+  reading the diff, say so explicitly and explain why.
+- If a previous review is included above, report new findings, still-open findings,
+  and addressed findings as separate sections instead of repeating the full review.
+
+Write the review in markdown.
+EOF
+    } > "$BRIEF_PATH"
+
+    log "brief written to $BRIEF_PATH"
+}
+
+run_review() {
+    claude -p < "$BRIEF_PATH"
+}
+
+# Post (or update) the marked review comment on the PR.
+post_review() {
+    local body_file="$1"
+    local existing_id
+    existing_id=$(gh api "repos/$PR_OWNER/$PR_REPO/issues/$PR_NUMBER/comments" --paginate \
+        --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" | head -n1)
+
+    local tmp
+    tmp=$(mktemp)
+    { echo "$MARKER"; echo; cat "$body_file"; } > "$tmp"
+
+    if [ -n "$existing_id" ]; then
+        log "updating existing review comment ($existing_id)"
+        gh api -X PATCH "repos/$PR_OWNER/$PR_REPO/issues/comments/$existing_id" -f body=@"$tmp" >/dev/null
+    else
+        log "posting new review comment"
+        gh api -X POST "repos/$PR_OWNER/$PR_REPO/issues/$PR_NUMBER/comments" -f body=@"$tmp" >/dev/null
+    fi
+    rm -f "$tmp"
+}
+
+main() {
+    parse_args "$@"
+    check_deps
+    resolve_pr
+    ensure_mirror
+
+    if [ "$NO_GRAPH" -eq 0 ]; then
+        ensure_index
+    fi
+
+    build_brief
+
+    if [ "$BRIEF_ONLY" -eq 1 ]; then
+        cat "$BRIEF_PATH"
+        exit 0
+    fi
+
+    REVIEW_PATH="$PRCHECK_HOME/reviews/$PR_OWNER/$PR_REPO/$PR_NUMBER/${PR_HEAD_SHA}.md"
+    mkdir -p "$(dirname "$REVIEW_PATH")"
+
+    if [ -f "$REVIEW_PATH" ] && [ "$REFRESH" -eq 0 ]; then
+        log "cached review found at $REVIEW_PATH (use --refresh to force a new run)"
+    else
+        log "running reviewer"
+        run_review > "$REVIEW_PATH"
+        log "review written to $REVIEW_PATH"
+    fi
+
+    cat "$REVIEW_PATH"
+
+    if [ "$POST" -eq 1 ]; then
+        post_review "$REVIEW_PATH"
+    fi
+}
+
+main "$@"
