@@ -168,10 +168,109 @@ and it correctly triaged five-plus real Minor issues without inventing filler.
   `context`/`impact`/`cypher`. That would give exact line numbers for changed
   symbols directly, instead of only through a follow-up `impact` call.
   (Actually: filed as an idea here, not upstream - out of scope for this task.)
-- Skip non-source file extensions (`.md`, `.txt`, ...) before spending an
-  `impact` call in the named-risk drill-down, so the 5-symbol budget is spent
-  on code.
 - Consider trimming the diff fed to the reviewer for very large PRs (this
   tool's only cap right now is on graph analysis, not on diff size) - PR 19's
   diff was manageable at ~1000 lines, but nothing stops a much larger PR from
   producing an oversized brief.
+
+## Defect: a cache hit took 24-45s instead of being near-instant
+
+`main()` ran `ensure_mirror` (git fetch), `ensure_index` (`gitnexus status`,
+plus a re-index if stale), and `build_brief` (full diff plus
+`detect-changes` and up to 5 `impact` calls) unconditionally, before ever
+checking whether a cached review already existed for the resolved head SHA.
+All of that work was thrown away the moment the cache-hit branch printed the
+cached file instead. Measured on `tunedev/atlas` PR 19, each step in
+isolation (mirror already fetched, index already up to date):
+
+| Step | Time |
+|---|---|
+| `gh auth status` (in `check_deps`) | ~2.0s |
+| `gh pr view` (`resolve_pr`) | ~1.2s |
+| `git fetch` on the mirror (`ensure_mirror`) | ~1.1s |
+| `gitnexus status` (`ensure_index`) | ~0.3s |
+| `gitnexus detect-changes` | ~4.8s |
+| `gitnexus impact` x5 (named-risk drill-down) | ~5s each, ~25s total |
+
+The graph analysis in `build_brief` (`detect-changes` + up to 5 `impact`
+calls) is the dominant cost, at roughly 30s of the ~45s a full cache-hit run
+was measured at end to end - each `gitnexus` invocation pays its own Node
+process startup plus a graph query, regardless of whether the symbol is real
+code or a Markdown heading (see the other defect below). The fix moves the
+cache check to immediately after `resolve_pr`, before `ensure_mirror`,
+`ensure_index`, or `build_brief` run at all: a cache hit now only pays for
+`check_deps` + `resolve_pr` (the `gh` calls needed to learn the head SHA) plus
+a filesystem check.
+
+Measured before/after on PR 19, same head SHA, `time` wall clock:
+- Before (unmodified script): **45.0s** (`16.26s user 2.93s system 42% cpu
+  45.026 total`).
+- After: **2.27s** (`0.30s user 0.06s system 15% cpu 2.270 total`), byte-identical
+  stdout to the full run that produced the cache.
+
+The honest floor for a cache hit while online is the `gh` round trip needed
+to resolve the head SHA (`gh auth status` + `gh pr view`), measured at ~2-3s
+here - a cache hit cannot be faster than that and still be looking at the
+real current head. `--offline` removes even that floor for when no network
+call is acceptable at all: it skips `gh` entirely, reads `owner/repo` from the
+local `origin` remote (no network - same convention as running the tool from
+inside a checkout of the target repo), and prints the most recently modified
+cached review for that PR number, naming the head SHA it used. Measured:
+**0.039s** (`0.01s user 0.01s system 44% cpu 0.039 total`). The tradeoff
+being made explicit: `--offline` can print a review for a SHA that is no
+longer the PR's actual head, since it never checks.
+
+## Defect: Markdown headings ate the named-risk drill-down budget
+
+Confirmed with `gitnexus impact` output, not guessed. Requesting `impact` on
+a real code symbol vs. a Markdown heading from the same PR:
+
+```
+// code symbol (cmd/atlas/main.go, buildRegistry)
+"target": {
+  "id": "Function:cmd/atlas/main.go:buildRegistry",
+  "name": "buildRegistry",
+  "type": "Function",
+  "filePath": "cmd/atlas/main.go"
+}
+
+// Markdown heading (docs/notes/2026-09-24-epic-6.md)
+"target": {
+  "id": "Section:docs/notes/2026-09-24-epic-6.md:L3:What the pattern was",
+  "name": "What the pattern was",
+  "type": "",
+  "filePath": "docs/notes/2026-09-24-epic-6.md"
+}
+```
+
+A heading's node `id` is prefixed `Section:` (vs. `Function:`/etc. for code)
+and its `type` field is empty (vs. a real kind for code). That is the ground
+truth, but it only appears in the output of the exact `impact` call the
+drill-down is trying to avoid wasting on headings - so it can't be used to
+decide whether to make the call. The cheap proxy used instead is the file
+extension already present in `detect-changes`' own text output (a heading's
+`filePath` always ends in `.md` in this codebase, since that is the only
+prose format GitNexus parses this way): `is_prose_file()` matches
+`.md`/`.mdx`/`.markdown`/`.txt`/`.rst`/`.adoc` and needs no extra call.
+
+`graph_facts()` now partitions `detect-changes`' changed-symbol lines into
+code vs. prose by that extension check, drills into code symbols first (up
+to the existing cap of 5), and reports the exclusion count explicitly (e.g.
+"5 Markdown heading symbol(s) deprioritized ... and not drilled into"),
+matching how the tool already reports its other caps. If every changed
+symbol is prose (a documentation-only PR), the drill-down is skipped
+entirely with an explicit "documentation-only" message instead of drilling
+into headings (which are always graph-clean, `impactedCount: 0`, and add no
+information) or silently printing nothing - the diff and PR description
+still carry the review in that case.
+
+Verified on real PRs:
+- PR 19 (mixed code+docs): before the fix, the 5-symbol budget held 3 code
+  symbols and 2 headings; after, all 5 slots that exist go to the 3 real code
+  symbols (`buildRegistry`, `run`, `TestBuildRegistryRegistersTheJudgeTool`)
+  and the brief states "5 Markdown heading symbol(s) deprioritized... and not
+  drilled into".
+- PR 10 (`docs/notes/2026-09-24-epic-3-closing.md` only, doc-only): all 8
+  changed symbols `detect-changes` resolved were headings; the brief prints
+  "No changed code symbols found in the graph... documentation-only... 8
+  heading symbol(s) excluded" and spends zero `impact` calls on it.

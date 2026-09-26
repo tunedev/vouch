@@ -10,6 +10,9 @@
 #   --refresh     ignore any cached review for this head SHA and re-run
 #   --no-graph    skip GitNexus entirely; review the diff alone
 #   --brief-only  build and print the review brief, then exit (no LLM call)
+#   --offline     print the cached review with no network call at all; picks
+#                 the most recently cached head SHA for this PR number and
+#                 says which one it used. Fails if nothing is cached.
 #   -h, --help    show this help
 #
 # Env:
@@ -24,13 +27,14 @@ POST=0
 REFRESH=0
 NO_GRAPH=0
 BRIEF_ONLY=0
+OFFLINE=0
 PR_ARG=""
 
 log() { printf '[review-pr] %s\n' "$*" >&2; }
 die() { printf '[review-pr] ERROR: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 parse_args() {
@@ -40,6 +44,7 @@ parse_args() {
             --refresh) REFRESH=1 ;;
             --no-graph) NO_GRAPH=1 ;;
             --brief-only) BRIEF_ONLY=1 ;;
+            --offline) OFFLINE=1 ;;
             -h|--help) usage; exit 0 ;;
             -*) die "unknown flag: $1 (see --help)" ;;
             *)
@@ -167,6 +172,16 @@ emit_symbol_risks() {
 
 # Build graph facts: detect-changes summary plus named risks per changed symbol.
 # Writes to stdout.
+# True if a changed symbol's file is prose GitNexus indexes headings in, not
+# code. Verified via `gitnexus impact`: a Markdown heading resolves to a node
+# id "Section:<file>:L<n>:<heading>" with an empty target.type, versus a code
+# symbol's "Function:<file>:<name>" with a real target.type. That signature
+# only appears after paying for an impact call; the file extension is a free
+# proxy for it, already present in detect-changes' own text output.
+is_prose_file() {
+    [[ "$1" =~ \.(md|mdx|markdown|txt|rst|adoc)$ ]]
+}
+
 graph_facts() {
     local detect_out
     detect_out=$(cd "$MIRROR_DIR" && gitnexus detect-changes -r "$GITNEXUS_ALIAS" \
@@ -186,26 +201,83 @@ graph_facts() {
     changed_lines=$(echo "$detect_out" | awk -F' → ' 'NF==2 && /^  [A-Za-z]/')
     [ -n "$changed_lines" ] || { echo "No changed symbols resolved in the graph."; return; }
 
+    # Rank code symbols ahead of Markdown headings so the capped drill-down
+    # budget is spent on code first.
+    local code_lines="" prose_lines="" file_part
+    while IFS= read -r line; do
+        file_part=$(awk -F' → ' '{print $2}' <<<"$line")
+        if is_prose_file "$file_part"; then
+            prose_lines+="$line"$'\n'
+        else
+            code_lines+="$line"$'\n'
+        fi
+    done <<<"$changed_lines"
+
+    local code_count prose_count
+    code_count=$(grep -c . <<<"$code_lines") || code_count=0
+    prose_count=$(grep -c . <<<"$prose_lines") || prose_count=0
+
+    if [ "$code_count" -eq 0 ]; then
+        echo "### Named risks"
+        echo "No changed code symbols found in the graph - every changed symbol GitNexus resolved is a Markdown heading, so this PR looks documentation-only. Named-risk drill-down skipped; $prose_count heading symbol(s) excluded. Review the diff and PR description above on their own merits."
+        return
+    fi
+
     local max_symbols=5
     local n=0
-    local total
-    total=$(echo "$changed_lines" | wc -l)
 
-    echo "### Named risks (dependents of changed symbols, upstream depth 2, capped at $max_symbols symbols)"
+    echo "### Named risks (dependents of changed symbols, upstream depth 2, capped at $max_symbols symbols, code symbols prioritized over Markdown headings)"
     while IFS= read -r line; do
+        [ -n "$line" ] || continue
         n=$((n + 1))
         [ "$n" -gt "$max_symbols" ] && break
-        local head_part file_part sym_type sym_name
+        local head_part sym_type sym_name
         head_part=$(awk -F' → ' '{print $1}' <<<"$line")
         file_part=$(awk -F' → ' '{print $2}' <<<"$line")
         sym_type=$(awk '{print $1}' <<<"$head_part")
         sym_name=$(awk '{$1=""; print $0}' <<<"$head_part" | xargs)
         emit_symbol_risks "$sym_type" "$sym_name" "$file_part"
-    done <<<"$changed_lines"
+    done <<<"$code_lines"
 
-    if [ "$total" -gt "$max_symbols" ]; then
-        echo "- (capped: $((total - max_symbols)) more changed symbols were not drilled into for named risks)"
+    if [ "$code_count" -gt "$max_symbols" ]; then
+        echo "- (capped: $((code_count - max_symbols)) more changed code symbols were not drilled into for named risks)"
     fi
+    if [ "$prose_count" -gt 0 ]; then
+        echo "- (excluded: $prose_count Markdown heading symbol(s) deprioritized in favor of code and not drilled into)"
+    fi
+}
+
+# Print a cached review with no network call at all.
+#
+# There is no gh call in this path, so PR_ARG (a PR number) is required, and
+# owner/repo are read from the `origin` remote in the current directory
+# instead of `gh pr view` (same convention as everywhere else in this tool:
+# run it from inside a checkout of the target repo). It picks the most
+# recently modified cached review file for that PR number - i.e. the most
+# recently reviewed head SHA - and says which SHA it used.
+offline_review() {
+    [ -n "$PR_ARG" ] || die "--offline requires a PR number (no gh call is made to infer one)"
+
+    local remote_url
+    remote_url=$(git remote get-url origin 2>&1) \
+        || die "--offline could not read the origin remote in this directory: $remote_url"
+
+    local owner repo
+    owner=$(sed -E 's#^(https://github\.com/|git@github\.com:)##; s#/.*##' <<<"$remote_url")
+    repo=$(sed -E 's#^(https://github\.com/|git@github\.com:)##; s#^[^/]+/##; s#\.git$##' <<<"$remote_url")
+    [ -n "$owner" ] && [ -n "$repo" ] || die "could not parse owner/repo from origin remote: $remote_url"
+
+    local dir="$PRCHECK_HOME/reviews/$owner/$repo/$PR_ARG"
+    [ -d "$dir" ] || die "no cached review for $owner/$repo PR #$PR_ARG in $dir"
+
+    local latest
+    latest=$(ls -t "$dir"/*.md 2>/dev/null | head -n1)
+    [ -n "$latest" ] || die "no cached review files in $dir"
+
+    local sha
+    sha=$(basename "$latest" .md)
+    log "offline: printing most recently cached review for $owner/$repo PR #$PR_ARG, head ${sha:0:12} (no network call)"
+    cat "$latest"
 }
 
 # Find the most recent prior review for this PR, if one exists at a different SHA.
@@ -317,8 +389,32 @@ post_review() {
 
 main() {
     parse_args "$@"
+
+    if [ "$OFFLINE" -eq 1 ]; then
+        offline_review
+        exit 0
+    fi
+
     check_deps
     resolve_pr
+
+    # The floor for a cache hit: one gh call to resolve the head SHA (gh auth
+    # status plus gh pr view), then a filesystem check. Everything else this
+    # tool can do - mirror fetch, index freshness check, diff, graph facts -
+    # is real work that only matters when a review still needs to be produced,
+    # so it happens after this check, not before it.
+    REVIEW_PATH="$PRCHECK_HOME/reviews/$PR_OWNER/$PR_REPO/$PR_NUMBER/${PR_HEAD_SHA}.md"
+    mkdir -p "$(dirname "$REVIEW_PATH")"
+
+    if [ "$BRIEF_ONLY" -eq 0 ] && [ "$REFRESH" -eq 0 ] && [ -f "$REVIEW_PATH" ]; then
+        log "cache hit at head ${PR_HEAD_SHA:0:12}: printing cached review (mirror fetch, index check, and graph analysis skipped)"
+        cat "$REVIEW_PATH"
+        if [ "$POST" -eq 1 ]; then
+            post_review "$REVIEW_PATH"
+        fi
+        exit 0
+    fi
+
     ensure_mirror
 
     if [ "$NO_GRAPH" -eq 0 ]; then
@@ -332,16 +428,9 @@ main() {
         exit 0
     fi
 
-    REVIEW_PATH="$PRCHECK_HOME/reviews/$PR_OWNER/$PR_REPO/$PR_NUMBER/${PR_HEAD_SHA}.md"
-    mkdir -p "$(dirname "$REVIEW_PATH")"
-
-    if [ -f "$REVIEW_PATH" ] && [ "$REFRESH" -eq 0 ]; then
-        log "cached review found at $REVIEW_PATH (use --refresh to force a new run)"
-    else
-        log "running reviewer"
-        run_review > "$REVIEW_PATH"
-        log "review written to $REVIEW_PATH"
-    fi
+    log "running reviewer"
+    run_review > "$REVIEW_PATH"
+    log "review written to $REVIEW_PATH"
 
     cat "$REVIEW_PATH"
 

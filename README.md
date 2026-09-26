@@ -40,15 +40,23 @@ review-pr 19 --brief-only                 # build and print the brief, no LLM ca
 review-pr 19 --no-graph                   # skip GitNexus, review the diff alone
 review-pr 19 --refresh                    # ignore the cache, re-run
 review-pr 19 --post                       # also publish as a single PR comment
+review-pr 19 --offline                    # print the cached review, no network at all
 ```
 
 Requires `gh` (authenticated), `gitnexus`, `claude`, `jq`, `git` on `PATH`. The
 script checks for all of them up front and fails loudly if one is missing.
 
 Nothing is posted to GitHub without `--post`. A re-run at the same head SHA
-prints the cached review. A re-run at a new head SHA, where an earlier review
-exists for the same PR, feeds that earlier review back into the brief so the
-reviewer reports what's new, what's still open, and what was addressed.
+resolves the head SHA with one `gh` call, finds the cached review, and prints
+it - it does not fetch the mirror, check index freshness, or run any graph
+analysis, since none of that feeds a cache hit. That one `gh` call is the
+floor: a cache hit cannot be instantaneous while online. `--offline` skips
+even that - it reads `owner/repo` from the local `origin` remote instead of
+`gh pr view`, and prints the most recently cached review for that PR number
+(by file mtime), naming the head SHA it used. A re-run at a new head SHA,
+where an earlier review exists for the same PR, feeds that earlier review
+back into the brief so the reviewer reports what's new, what's still open,
+and what was addressed.
 
 ## Current limits
 
@@ -59,7 +67,11 @@ reviewer reports what's new, what's still open, and what was addressed.
   the symbol.
 - Named-risk drill-down is capped at 5 changed symbols per run, and
   `detect-changes` itself is asked for at most 8; both caps are stated in the
-  brief when they cut something off.
+  brief when they cut something off. GitNexus indexes Markdown headings as
+  symbols too, so changed symbols are ranked code-first (by file extension)
+  before the cap is applied; excluded headings are counted and stated in the
+  brief, and a documentation-only PR states that plainly and skips the
+  drill-down rather than drilling into headings or printing nothing.
 - The mirror is a full clone, not shallow — fine for repos this size, worth
   revisiting if a target repo is large.
 - No support yet for PRs from a fork with a different base owner across two
