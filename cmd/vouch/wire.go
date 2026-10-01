@@ -125,13 +125,15 @@ func prRef(t review.Target) int {
 func postSteps(cfg config.Config) app.PostSteps {
 	st := store.Store{Home: cfg.Home}
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	gh := github.GitHub{Timeout: cfg.CallTimeout.Duration}
 	return app.PostSteps{
-		Load: st.Load,
+		Load:   st.Load,
+		PRHead: gh.PRHead,
 		HunkLines: func(ctx context.Context, m review.Meta) (map[string]map[int]bool, error) {
 			diff, err := g.Diff(ctx, st.MirrorDir(m.Repo), m.MergeBase, m.HeadSHA)
 			return gitx.HunkLines(diff), err
 		},
-		Publisher:    github.GitHub{Timeout: cfg.CallTimeout.Duration},
+		Publisher:    gh,
 		SetPostedURL: st.SetPostedURL,
 	}
 }

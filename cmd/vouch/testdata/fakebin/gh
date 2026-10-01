@@ -1,14 +1,23 @@
 #!/bin/sh
-# Fake gh: pr view prints $FAKE_LOGS/pr.json or reports no PR; api records the payload.
+# Fake gh: pr view prints {"headRefOid": $FAKE_LOGS/pr-head} when that file exists, else $FAKE_LOGS/pr.json,
+# else reports no PR; api records its args and payload, failing once with HTTP 422 when gh-api.fail-422-once exists.
 case "$1 $2" in
   "auth status") exit 0 ;;
   "pr view")
+    echo "$@" > "$FAKE_LOGS/gh-pr-view.args"
+    if [ -f "$FAKE_LOGS/pr-head" ]; then printf '{"headRefOid":"%s"}\n' "$(cat "$FAKE_LOGS/pr-head")"; exit 0; fi
     if [ -f "$FAKE_LOGS/pr.json" ]; then cat "$FAKE_LOGS/pr.json"; exit 0; fi
     echo 'no pull requests found for branch "feat"' >&2; exit 1 ;;
 esac
 if [ "$1" = "api" ]; then
   echo "$@" > "$FAKE_LOGS/gh-api.args"
+  echo x >> "$FAKE_LOGS/gh-api.calls"
   cat > "$FAKE_LOGS/gh-api.payload"
+  if [ -f "$FAKE_LOGS/gh-api.fail-422-once" ]; then
+    rm "$FAKE_LOGS/gh-api.fail-422-once"
+    echo '{"message":"Unprocessable Entity"}'
+    echo 'gh: Unprocessable Entity (HTTP 422)' >&2; exit 1
+  fi
   echo '{"html_url":"https://github.com/acme/widget/pull/7#pullrequestreview-1"}'
   exit 0
 fi

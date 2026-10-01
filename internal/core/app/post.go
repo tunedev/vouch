@@ -12,11 +12,13 @@ import (
 
 type PostSteps struct {
 	Load         func(id string) (review.Review, error)
+	PRHead       func(ctx context.Context, repo review.RepoID, pr int) (string, error)
 	HunkLines    func(ctx context.Context, m review.Meta) (map[string]map[int]bool, error)
 	Publisher    ports.Publisher
 	SetPostedURL func(id, url string) error
 }
 
+// Post publishes review id to its PR, refusing when the PR head is no longer the reviewed head.
 func Post(ctx context.Context, s PostSteps, id string, prOverride int) (string, error) {
 	rv, err := s.Load(id)
 	if err != nil {
@@ -29,15 +31,31 @@ func Post(ctx context.Context, s PostSteps, id string, prOverride int) (string, 
 	if pr == 0 {
 		return "", errors.New("review has no pull request: pass --pr <number>")
 	}
+	head, err := s.PRHead(ctx, rv.Meta.Repo, pr)
+	if err != nil {
+		return "", err
+	}
+	if head != rv.Meta.HeadSHA {
+		return "", fmt.Errorf("review %s is of %.7s but PR #%d head is %.7s: push, then run vouch review again", id, rv.Meta.HeadSHA, pr, head)
+	}
 	lines, err := s.HunkLines(ctx, rv.Meta)
 	if err != nil {
 		return "", fmt.Errorf("diff lines: %w", err)
 	}
-	url, err := s.Publisher.Publish(ctx, BuildPublication(rv, lines, pr))
+	url, err := publish(ctx, s.Publisher, rv, lines, pr)
 	if err != nil {
 		return "", err
 	}
 	return url, s.SetPostedURL(id, url)
+}
+
+// publish anchors findings inline; when the forge rejects the inline comments it posts every finding in the body instead.
+func publish(ctx context.Context, p ports.Publisher, rv review.Review, lines map[string]map[int]bool, pr int) (string, error) {
+	url, err := p.Publish(ctx, BuildPublication(rv, lines, pr))
+	if errors.Is(err, ports.ErrCommentsRejected) {
+		return p.Publish(ctx, BuildPublication(rv, nil, pr))
+	}
+	return url, err
 }
 
 // BuildPublication anchors each finding to its line when the line is in the diff; the rest go in the body.

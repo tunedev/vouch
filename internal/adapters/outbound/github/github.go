@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tunedev/vouch/internal/core/ports"
+	"github.com/tunedev/vouch/internal/core/review"
 	"github.com/tunedev/vouch/internal/run"
 )
 
@@ -44,6 +46,16 @@ func (g GitHub) PRView(ctx context.Context, dir, arg string) (PR, error) {
 	return pr, json.Unmarshal(out, &pr)
 }
 
+// PRHead returns the current head SHA of pull request pr in repo, from any working directory.
+func (g GitHub) PRHead(ctx context.Context, repo review.RepoID, pr int) (string, error) {
+	out, err := run.Cmd(ctx, g.Timeout, "", nil, "gh", "pr", "view", strconv.Itoa(pr), "-R", repo.String(), "--json", "headRefOid")
+	if err != nil {
+		return "", err
+	}
+	var p PR
+	return p.HeadRefOid, json.Unmarshal(out, &p)
+}
+
 type reviewComment struct {
 	Path string `json:"path"`
 	Line int    `json:"line"`
@@ -66,7 +78,10 @@ func (g GitHub) Publish(ctx context.Context, p ports.Publication) (string, error
 	}
 	in, _ := json.Marshal(payload)
 	path := fmt.Sprintf("repos/%s/%s/pulls/%d/reviews", p.Repo.Owner, p.Repo.Name, p.PR)
-	out, err := run.Cmd(ctx, g.Timeout, "", bytes.NewReader(in), "gh", "api", "--hostname", p.Repo.Host, path, "--input", "-")
+	out, err := run.Cmd(ctx, g.Timeout, "", bytes.NewReader(in), "gh", "api", "--method", "POST", "--hostname", p.Repo.Host, path, "--input", "-")
+	if err != nil && (strings.Contains(err.Error(), "422") || strings.Contains(err.Error(), "Unprocessable")) {
+		return "", fmt.Errorf("%w: %w", ports.ErrCommentsRejected, err)
+	}
 	if err != nil {
 		return "", err
 	}
