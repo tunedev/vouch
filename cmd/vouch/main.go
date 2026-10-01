@@ -1,8 +1,15 @@
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
 	"os"
+
+	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
+	"github.com/tunedev/vouch/internal/adapters/outbound/store"
+	"github.com/tunedev/vouch/internal/config"
+	"github.com/tunedev/vouch/internal/core/app"
 )
 
 const usage = `usage: vouch <command>
@@ -28,12 +35,81 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "vouch: config:", err)
 		return 1
 	}
+	ctx := context.Background()
 	switch args[0] {
 	case "config":
 		fmt.Print(cfg.String())
 		return 0
+	case "review":
+		return cmdReview(ctx, cfg, args[1:])
+	case "list":
+		return cmdList(ctx, cfg)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return 2
 	}
+}
+
+func fail(err error) int {
+	fmt.Fprintln(os.Stderr, "vouch:", err)
+	return 1
+}
+
+func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
+	fs := flag.NewFlagSet("review", flag.ContinueOnError)
+	refresh := fs.Bool("refresh", false, "ignore an archived review for this head")
+	reviewerFlag := fs.String("reviewer", "", "codex or claude")
+	model := fs.String("model", "", "reviewer model")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *reviewerFlag != "" {
+		cfg.Reviewer = *reviewerFlag
+	}
+	if *model != "" {
+		cfg.Model = *model
+	}
+	if err := cfg.Validate(); err != nil {
+		return fail(err)
+	}
+	if err := preflight(ctx, cfg, "git", "gh", cfg.Reviewer, cfg.GitNexusBin); err != nil {
+		return fail(err)
+	}
+	cwd, _ := os.Getwd()
+	rv, cached, err := app.RunReview(ctx, reviewSteps(cfg), cwd, fs.Arg(0), *refresh)
+	if err != nil {
+		return fail(err)
+	}
+	if cached {
+		fmt.Fprintf(os.Stderr, "vouch: archived review %s for head %s (use --refresh to re-run)\n", rv.Meta.ID, rv.Meta.HeadSHA[:7])
+	} else {
+		fmt.Fprintf(os.Stderr, "vouch: review %s saved\n", rv.Meta.ID)
+	}
+	fmt.Print(rv.Markdown)
+	return 0
+}
+
+func cmdList(ctx context.Context, cfg config.Config) int {
+	cwd, _ := os.Getwd()
+	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	root, err := g.Toplevel(ctx, cwd)
+	if err != nil {
+		return fail(err)
+	}
+	url, err := g.RemoteURL(ctx, root)
+	if err != nil {
+		return fail(err)
+	}
+	repo, err := gitx.ParseRepoID(url)
+	if err != nil {
+		return fail(err)
+	}
+	metas, err := store.Store{Home: cfg.Home}.List(repo)
+	if err != nil {
+		return fail(err)
+	}
+	for _, m := range metas {
+		fmt.Printf("%s  %s  %s\n", m.ID, m.Reviewer, m.PostedURL)
+	}
+	return 0
 }
