@@ -116,3 +116,44 @@ func TestSyncMirrorClonesFromCheckoutAndTracksOrigin(t *testing.T) {
 		t.Errorf("mirror objects must come from a local clone of the checkout: %v %v", errA, errB)
 	}
 }
+
+func TestRepoIDResolvesSSHHostAliases(t *testing.T) {
+	fake := t.TempDir()
+	calls := filepath.Join(fake, "ssh.calls")
+	os.WriteFile(filepath.Join(fake, "ssh"), []byte("#!/bin/sh\necho \"$*\" >> "+calls+"\n"+
+		"[ \"$1 $2\" = \"-G github.com-personal\" ] && { echo 'user git'; echo 'hostname github.com'; echo 'port 22'; exit 0; }\n"+
+		"echo \"$2\" | grep -q '^github.com$' && { echo 'hostname github.com'; exit 0; }\nexit 1\n"), 0o755)
+	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
+	want := review.RepoID{Host: "github.com", Owner: "qonstrue", Name: "marketplace"}
+
+	for _, u := range []string{
+		"git@github.com-personal:qonstrue/marketplace.git",
+		"ssh://git@github.com-personal/qonstrue/marketplace.git",
+	} {
+		got, err := Git{Timeout: time.Minute}.RepoID(context.Background(), repoWithOrigin(t, u))
+		if err != nil || got != want {
+			t.Errorf("%s: got %+v %v", u, got, err)
+		}
+	}
+	os.Remove(calls)
+	for _, u := range []string{"https://github.com/qonstrue/marketplace.git", "/tmp/x/remotes/github.com/qonstrue/marketplace.git"} {
+		got, err := Git{Timeout: time.Minute}.RepoID(context.Background(), repoWithOrigin(t, u))
+		if err != nil || got != want {
+			t.Errorf("%s: got %+v %v", u, got, err)
+		}
+	}
+	if b, err := os.ReadFile(calls); err == nil {
+		t.Errorf("https and path remotes must not call ssh, got calls:\n%s", b)
+	}
+}
+
+func repoWithOrigin(t *testing.T, url string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", url}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}

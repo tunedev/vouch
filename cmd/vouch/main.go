@@ -113,11 +113,7 @@ func cmdList(ctx context.Context, cfg config.Config) int {
 	if err != nil {
 		return fail(err)
 	}
-	url, err := g.RemoteURL(ctx, root)
-	if err != nil {
-		return fail(err)
-	}
-	repo, err := gitx.ParseRepoID(url)
+	repo, err := g.RepoID(ctx, root)
 	if err != nil {
 		return fail(err)
 	}

@@ -146,11 +146,7 @@ func gateSteps(cfg config.Config) app.GateSteps {
 			if err != nil {
 				return review.RepoID{}, "", err
 			}
-			url, err := g.RemoteURL(ctx, root)
-			if err != nil {
-				return review.RepoID{}, "", err
-			}
-			repo, err := gitx.ParseRepoID(url)
+			repo, err := g.RepoID(ctx, root)
 			if err != nil {
 				return repo, "", err
 			}
