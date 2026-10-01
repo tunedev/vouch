@@ -71,13 +71,25 @@ func Home(getenv func(string) string) (string, error) {
 func Load(home string, getenv func(string) string) (Config, error) {
 	c := Defaults()
 	c.Home = home
-	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &c); err != nil && !errors.Is(err, os.ErrNotExist) {
+	md, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &c)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return c, fmt.Errorf("config.toml: %w", err)
+	}
+	if keys := md.Undecoded(); len(keys) > 0 {
+		return c, fmt.Errorf("config.toml: unknown key(s): %s", joinKeys(keys))
 	}
 	if err := applyEnv(&c, getenv); err != nil {
 		return c, err
 	}
 	return c, c.Validate()
+}
+
+func joinKeys(keys []toml.Key) string {
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = k.String()
+	}
+	return strings.Join(names, ", ")
 }
 
 func applyEnv(c *Config, getenv func(string) string) error {
@@ -124,6 +136,9 @@ func (c Config) Validate() error {
 	var errs []error
 	if c.Reviewer != "codex" && c.Reviewer != "claude" {
 		errs = append(errs, fmt.Errorf("reviewer must be codex or claude, got %q", c.Reviewer))
+	}
+	if c.Sandbox != "read-only" {
+		errs = append(errs, fmt.Errorf("sandbox must be read-only, got %q", c.Sandbox))
 	}
 	switch c.GateSeverity {
 	case "blocker", "major", "minor", "nit":
