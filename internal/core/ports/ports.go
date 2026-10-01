@@ -42,6 +42,9 @@ type Publication struct {
 	Comments  []InlineComment
 }
 
+// ErrCommentsRejected marks a publication the forge refused as unprocessable, typically an inline comment on a line it will not anchor.
+var ErrCommentsRejected = errors.New("inline comments rejected")
+
 type Publisher interface {
 	Publish(ctx context.Context, p Publication) (string, error)
 }

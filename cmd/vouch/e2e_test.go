@@ -97,6 +97,31 @@ func (w *world) setCodexOutput(js string) {
 }
 func (w *world) setPR(js string) { os.WriteFile(filepath.Join(w.logs, "pr.json"), []byte(js), 0o644) }
 
+func (w *world) setPRHead(sha string) {
+	os.WriteFile(filepath.Join(w.logs, "pr-head"), []byte(sha), 0o644)
+}
+
+type payload struct {
+	CommitID string `json:"commit_id"`
+	Event    string `json:"event"`
+	Body     string `json:"body"`
+	Comments []struct {
+		Path string `json:"path"`
+		Line int    `json:"line"`
+	} `json:"comments"`
+}
+
+func (w *world) payload() (payload, string) {
+	b, _ := os.ReadFile(filepath.Join(w.logs, "gh-api.payload"))
+	var p payload
+	json.Unmarshal(b, &p)
+	return p, string(b)
+}
+
+const twoFindings = `{"verdict":"two notes","findings":[` +
+	`{"path":"calc.go","line":4,"severity":"major","body":"in diff","evidence":"e"},` +
+	`{"path":"calc.go","line":99,"severity":"minor","body":"outside","evidence":"e"}]}`
+
 func (w *world) writeRules() {
 	dir := filepath.Join(w.home, "repos", "github.com", "acme", "widget")
 	os.MkdirAll(dir, 0o755)
@@ -260,11 +285,10 @@ func TestPostInlineAndOutsideDiff(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()
 	head := w.git(w.checkout, "rev-parse", "HEAD")
-	w.setCodexOutput(`{"verdict":"two notes","findings":[` +
-		`{"path":"calc.go","line":4,"severity":"major","body":"in diff","evidence":"e"},` +
-		`{"path":"calc.go","line":99,"severity":"minor","body":"outside","evidence":"e"}]}`)
+	w.setCodexOutput(twoFindings)
 	w.vouch("", "review")
 	id := filepath.Base(w.reviewDirs()[0])
+	w.setPRHead(head)
 
 	if _, errOut, code := w.vouch("", "post", id); code == 0 || !strings.Contains(errOut, "--pr") {
 		t.Fatalf("local review without PR must ask for --pr: %d %s", code, errOut)
@@ -273,26 +297,58 @@ func TestPostInlineAndOutsideDiff(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "pullrequestreview-1") {
 		t.Fatalf("code %d: %s %s", code, out, errOut)
 	}
-	var p struct {
-		CommitID string `json:"commit_id"`
-		Event    string `json:"event"`
-		Body     string `json:"body"`
-		Comments []struct {
-			Path string `json:"path"`
-			Line int    `json:"line"`
-		} `json:"comments"`
-	}
-	b, _ := os.ReadFile(filepath.Join(w.logs, "gh-api.payload"))
-	json.Unmarshal(b, &p)
+	p, b := w.payload()
 	if p.CommitID != head || p.Event != "COMMENT" || len(p.Comments) != 1 || p.Comments[0].Line != 4 || !strings.Contains(p.Body, "calc.go:99") {
 		t.Fatalf("payload %s", b)
 	}
 	args, _ := os.ReadFile(filepath.Join(w.logs, "gh-api.args"))
-	if !strings.Contains(string(args), "repos/acme/widget/pulls/7/reviews") {
+	if !strings.Contains(string(args), "repos/acme/widget/pulls/7/reviews") || !strings.Contains(string(args), "--method POST") {
 		t.Fatalf("args %s", args)
+	}
+	view, _ := os.ReadFile(filepath.Join(w.logs, "gh-pr-view.args"))
+	if !strings.Contains(string(view), "pr view 7 -R github.com/acme/widget") {
+		t.Fatalf("pr view must name the PR and repo: %s", view)
 	}
 	if m := w.meta(w.reviewDirs()[0]); m["posted_url"] == nil {
 		t.Fatal("posted_url must be recorded in meta.json")
+	}
+}
+
+func TestPostRefusesWhenPRHeadMoved(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	head := w.git(w.checkout, "rev-parse", "HEAD")
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+	other := w.git(w.checkout, "rev-parse", "main")
+	w.setPRHead(other)
+
+	_, errOut, code := w.vouch("", "post", "--pr", "7", id)
+	want := "review " + id + " is of " + head[:7] + " but PR #7 head is " + other[:7] + ": push, then run vouch review again"
+	if code == 0 || !strings.Contains(errOut, want) {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	if w.count("gh-api.calls") != 0 {
+		t.Fatal("must not publish a review of another head")
+	}
+}
+
+func TestPost422MovesEveryFindingToBody(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.setCodexOutput(twoFindings)
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+	w.setPRHead(w.git(w.checkout, "rev-parse", "HEAD"))
+	os.WriteFile(filepath.Join(w.logs, "gh-api.fail-422-once"), nil, 0o644)
+
+	out, errOut, code := w.vouch("", "post", "--pr", "7", id)
+	if code != 0 || !strings.Contains(out, "pullrequestreview-1") || w.count("gh-api.calls") != 2 {
+		t.Fatalf("code %d calls %d: %s %s", code, w.count("gh-api.calls"), out, errOut)
+	}
+	p, b := w.payload()
+	if len(p.Comments) != 0 || !strings.Contains(p.Body, "calc.go:4") || !strings.Contains(p.Body, "calc.go:99") {
+		t.Fatalf("retry must be body-only with every finding: %s", b)
 	}
 }
 
