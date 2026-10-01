@@ -1,0 +1,257 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var bin string
+
+func TestMain(m *testing.M) {
+	dir, _ := os.MkdirTemp("", "vouch-bin-")
+	bin = filepath.Join(dir, "vouch")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		os.Stderr.Write(out)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type world struct {
+	t                            *testing.T
+	home, checkout, origin, logs string
+	env                          []string
+}
+
+const cleanReview = `{"verdict":"ship it","findings":[]}`
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	root := t.TempDir()
+	fakebin, _ := filepath.Abs("testdata/fakebin")
+	w := &world{t: t, home: filepath.Join(root, "vouch-home"), checkout: filepath.Join(root, "work", "widget"),
+		origin: filepath.Join(root, "remotes", "github.com", "acme", "widget.git"), logs: filepath.Join(root, "logs")}
+	os.MkdirAll(w.logs, 0o755)
+	w.env = append(os.Environ(),
+		"PATH="+fakebin+":"+os.Getenv("PATH"),
+		"VOUCH_HOME="+w.home, "HOME="+root, "FAKE_LOGS="+w.logs,
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+
+	seed := filepath.Join(root, "seed")
+	w.git("", "init", "-q", "-b", "main", seed)
+	os.WriteFile(filepath.Join(seed, "calc.go"), []byte("package calc\n\nfunc Add(a, b int) int { return a + b }\n"), 0o644)
+	w.git(seed, "add", ".")
+	w.git(seed, "commit", "-qm", "seed")
+	w.git("", "clone", "-q", "--bare", seed, w.origin)
+	w.git("", "clone", "-q", w.origin, w.checkout)
+	w.git(w.checkout, "checkout", "-qb", "feat")
+	w.commit("feature work")
+	w.setCodexOutput(cleanReview)
+	return w
+}
+
+func (w *world) git(dir string, args ...string) string {
+	w.t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir, c.Env = dir, w.env
+	out, err := c.CombinedOutput()
+	if err != nil {
+		w.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (w *world) commit(msg string) string {
+	f := filepath.Join(w.checkout, "calc.go")
+	b, _ := os.ReadFile(f)
+	os.WriteFile(f, append(b, []byte("// "+msg+"\n")...), 0o644)
+	w.git(w.checkout, "commit", "-qam", msg)
+	return w.git(w.checkout, "rev-parse", "HEAD")
+}
+
+func (w *world) vouch(stdin string, args ...string) (string, string, int) {
+	w.t.Helper()
+	c := exec.Command(bin, args...)
+	c.Dir, c.Env, c.Stdin = w.checkout, w.env, strings.NewReader(stdin)
+	var out, errb bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errb
+	err := c.Run()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	}
+	return out.String(), errb.String(), code
+}
+
+func (w *world) setCodexOutput(js string) {
+	os.WriteFile(filepath.Join(w.logs, "codex-output.json"), []byte(js), 0o644)
+}
+func (w *world) setPR(js string) { os.WriteFile(filepath.Join(w.logs, "pr.json"), []byte(js), 0o644) }
+
+func (w *world) writeRules() {
+	dir := filepath.Join(w.home, "repos", "github.com", "acme", "widget")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "rules.md"), []byte("RULE: every function is total.\n"), 0o644)
+}
+
+func (w *world) count(name string) int {
+	b, _ := os.ReadFile(filepath.Join(w.logs, name))
+	return strings.Count(string(b), "\n")
+}
+
+func (w *world) reviewDirs() []string {
+	m, _ := filepath.Glob(filepath.Join(w.home, "repos", "github.com", "acme", "widget", "reviews", "*"))
+	return m
+}
+
+func (w *world) meta(dir string) map[string]any {
+	b, _ := os.ReadFile(filepath.Join(dir, "meta.json"))
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	return m
+}
+
+func TestReviewLocalArchivesEverything(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	head := w.git(w.checkout, "rev-parse", "HEAD")
+
+	out, errOut, code := w.vouch("", "review")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if !strings.Contains(out, "ship it") {
+		t.Fatalf("stdout should be review.md, got %q", out)
+	}
+	dirs := w.reviewDirs()
+	if len(dirs) != 1 || !strings.Contains(dirs[0], "local-feat-"+head[:7]) {
+		t.Fatalf("review dirs: %v", dirs)
+	}
+	for _, f := range []string{"review.json", "review.md", "prompt.md", "meta.json"} {
+		if _, err := os.Stat(filepath.Join(dirs[0], f)); err != nil {
+			t.Errorf("missing %s", f)
+		}
+	}
+	if m := w.meta(dirs[0]); m["head_sha"] != head || m["kind"] != "local" || m["merge_base"] == "" {
+		t.Errorf("meta: %v", m)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(w.logs, "codex.prompt"))
+	for _, want := range []string{"RULE: every function is total.", "+// feature work", "RISK: `Main`", "acme__widget"} {
+		if !strings.Contains(string(prompt), want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	state, _ := os.ReadFile(filepath.Join(w.home, "repos", "github.com", "acme", "widget", "repo.toml"))
+	if !strings.Contains(string(state), head) {
+		t.Errorf("repo.toml should record indexed commit %s:\n%s", head, state)
+	}
+}
+
+func TestReviewCacheHitSkipsReviewer(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	_, errOut, code := w.vouch("", "review")
+	if code != 0 || w.count("codex.calls") != 1 || !strings.Contains(errOut, "archived review") {
+		t.Fatalf("code %d calls %d stderr %s", code, w.count("codex.calls"), errOut)
+	}
+	w.vouch("", "review", "--refresh")
+	if w.count("codex.calls") != 2 || len(w.reviewDirs()) != 2 {
+		t.Fatalf("--refresh must re-run and write a new dir")
+	}
+}
+
+func TestReReviewIncludesPrevious(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.setCodexOutput(`{"verdict":"first pass verdict","findings":[]}`)
+	w.vouch("", "review")
+	w.commit("second")
+	w.setCodexOutput(cleanReview)
+	w.vouch("", "review")
+	prompt, _ := os.ReadFile(filepath.Join(w.logs, "codex.prompt"))
+	if !strings.Contains(string(prompt), "Previous review") || !strings.Contains(string(prompt), "first pass verdict") {
+		t.Fatalf("second prompt should carry the first review")
+	}
+}
+
+func TestReviewPRTarget(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	head := w.git(w.checkout, "rev-parse", "HEAD")
+	base := w.git(w.checkout, "rev-parse", "main")
+	w.git(w.checkout, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+	w.setPR(`{"number":7,"title":"Add things","body":"desc","url":"https://github.com/acme/widget/pull/7","headRefOid":"` + head + `","baseRefOid":"` + base + `"}`)
+
+	_, errOut, code := w.vouch("", "review", "7")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	dirs := w.reviewDirs()
+	m := w.meta(dirs[0])
+	if m["kind"] != "pr" || m["base_sha"] != base || m["pr"].(float64) != 7 {
+		t.Fatalf("meta %v", m)
+	}
+}
+
+func TestReviewDefaultsToLocalWhenAheadOfPR(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	prHead := w.git(w.checkout, "rev-parse", "HEAD")
+	w.git(w.checkout, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+	w.setPR(`{"number":7,"title":"t","body":"","url":"u","headRefOid":"` + prHead + `","baseRefOid":"` + w.git(w.checkout, "rev-parse", "main") + `"}`)
+	local := w.commit("unpushed")
+
+	w.vouch("", "review")
+	m := w.meta(w.reviewDirs()[0])
+	if m["kind"] != "local" || m["head_sha"] != local || m["pr"].(float64) != 7 {
+		t.Fatalf("want local review of %s keeping PR 7, got %v", local, m)
+	}
+}
+
+func TestInvalidOutputArchivedNotRetried(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.setCodexOutput(`{"verdict":"x","findings":[{"path":"a.go","line":1,"severity":"catastrophic","body":"b","evidence":"e"}]}`)
+	_, errOut, code := w.vouch("", "review")
+	if code == 0 || !strings.Contains(errOut, "schema validation") || w.count("codex.calls") != 1 {
+		t.Fatalf("code %d calls %d: %s", code, w.count("codex.calls"), errOut)
+	}
+	dirs := w.reviewDirs()
+	if _, err := os.Stat(filepath.Join(dirs[0], "raw-output.txt")); err != nil {
+		t.Fatal("raw output must be archived")
+	}
+	if _, err := os.Stat(filepath.Join(dirs[0], "review.json")); err == nil {
+		t.Fatal("invalid output must not produce review.json")
+	}
+}
+
+func TestTransientFailureRetriedOnce(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	os.WriteFile(filepath.Join(w.logs, "codex.fail-once"), nil, 0o644)
+	_, errOut, code := w.vouch("", "review")
+	if code != 0 || w.count("codex.calls") != 2 {
+		t.Fatalf("code %d calls %d: %s", code, w.count("codex.calls"), errOut)
+	}
+}
+
+func TestMissingRulesFailsWithPath(t *testing.T) {
+	w := newWorld(t)
+	_, errOut, code := w.vouch("", "review")
+	if code == 0 || !strings.Contains(errOut, filepath.Join("github.com", "acme", "widget", "rules.md")) {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	if w.count("codex.calls") != 0 {
+		t.Fatal("must fail before calling the reviewer")
+	}
+}

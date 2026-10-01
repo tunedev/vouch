@@ -1,0 +1,15 @@
+#!/bin/sh
+# Fake gh: pr view prints $FAKE_LOGS/pr.json or reports no PR; api records the payload.
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "pr view")
+    if [ -f "$FAKE_LOGS/pr.json" ]; then cat "$FAKE_LOGS/pr.json"; exit 0; fi
+    echo 'no pull requests found for branch "feat"' >&2; exit 1 ;;
+esac
+if [ "$1" = "api" ]; then
+  echo "$@" > "$FAKE_LOGS/gh-api.args"
+  cat > "$FAKE_LOGS/gh-api.payload"
+  echo '{"html_url":"https://github.com/acme/widget/pull/7#pullrequestreview-1"}'
+  exit 0
+fi
+echo "fake gh: unhandled $*" >&2; exit 1

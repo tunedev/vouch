@@ -1,0 +1,15 @@
+#!/bin/sh
+# Fake codex: records the prompt, writes $FAKE_LOGS/codex-output.json to the -o path.
+case "$1" in
+  --version) echo "codex-cli 0.0.0-fake"; exit 0 ;;
+  login) exit 0 ;;
+esac
+echo x >> "$FAKE_LOGS/codex.calls"
+if [ -f "$FAKE_LOGS/codex.fail-once" ]; then rm "$FAKE_LOGS/codex.fail-once"; echo "boom" >&2; exit 1; fi
+out=""
+while [ $# -gt 0 ]; do
+  [ "$1" = "-o" ] && out="$2"
+  shift
+done
+cat > "$FAKE_LOGS/codex.prompt"
+cp "$FAKE_LOGS/codex-output.json" "$out"
