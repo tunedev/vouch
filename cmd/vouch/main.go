@@ -42,6 +42,8 @@ func run(args []string) int {
 		return 0
 	case "review":
 		return cmdReview(ctx, cfg, args[1:])
+	case "post":
+		return cmdPost(ctx, cfg, args[1:])
 	case "list":
 		return cmdList(ctx, cfg)
 	default:
@@ -111,5 +113,23 @@ func cmdList(ctx context.Context, cfg config.Config) int {
 	for _, m := range metas {
 		fmt.Printf("%s  %s  %s\n", m.ID, m.Reviewer, m.PostedURL)
 	}
+	return 0
+}
+
+func cmdPost(ctx context.Context, cfg config.Config, args []string) int {
+	fs := flag.NewFlagSet("post", flag.ContinueOnError)
+	pr := fs.Int("pr", 0, "pull request number, when the review was of local commits")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: vouch post [--pr N] <review-id>")
+		return 2
+	}
+	if err := preflight(ctx, cfg, "git", "gh"); err != nil {
+		return fail(err)
+	}
+	url, err := app.Post(ctx, postSteps(cfg), fs.Arg(0), *pr)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Println(url)
 	return 0
 }

@@ -2,12 +2,15 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/tunedev/vouch/internal/core/ports"
 	"github.com/tunedev/vouch/internal/run"
 )
 
@@ -39,4 +42,36 @@ func (g GitHub) PRView(ctx context.Context, dir, arg string) (PR, error) {
 	}
 	var pr PR
 	return pr, json.Unmarshal(out, &pr)
+}
+
+type reviewComment struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Side string `json:"side"`
+	Body string `json:"body"`
+}
+
+type reviewPayload struct {
+	CommitID string          `json:"commit_id"`
+	Event    string          `json:"event"`
+	Body     string          `json:"body"`
+	Comments []reviewComment `json:"comments"`
+}
+
+// Publish creates one COMMENT review; GitHub rejects approve or request-changes on the author's own PR.
+func (g GitHub) Publish(ctx context.Context, p ports.Publication) (string, error) {
+	payload := reviewPayload{CommitID: p.CommitSHA, Event: "COMMENT", Body: p.Body, Comments: []reviewComment{}}
+	for _, c := range p.Comments {
+		payload.Comments = append(payload.Comments, reviewComment{Path: c.Path, Line: c.Line, Side: "RIGHT", Body: c.Body})
+	}
+	in, _ := json.Marshal(payload)
+	path := fmt.Sprintf("repos/%s/%s/pulls/%d/reviews", p.Repo.Owner, p.Repo.Name, p.PR)
+	out, err := run.Cmd(ctx, g.Timeout, "", bytes.NewReader(in), "gh", "api", "--hostname", p.Repo.Host, path, "--input", "-")
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		HTMLURL string `json:"html_url"`
+	}
+	return resp.HTMLURL, json.Unmarshal(out, &resp)
 }
