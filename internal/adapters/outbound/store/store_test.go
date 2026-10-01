@@ -1,0 +1,86 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tunedev/vouch/internal/core/review"
+)
+
+var repo = review.RepoID{Host: "github.com", Owner: "acme", Name: "widget"}
+
+func rv(id, slug, head string, at time.Time) review.Review {
+	m := review.Meta{ID: id, Repo: repo, Slug: slug, HeadSHA: head, StartedAt: at}
+	r := review.Result{Verdict: "ok"}
+	return review.Review{Meta: m, Result: r, Markdown: review.Render(m, r), Prompt: "p"}
+}
+
+func TestSaveLoadAndLookups(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	t0 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	for _, r := range []review.Review{
+		rv("r1", "pr7", "aaa", t0),
+		rv("r2", "pr7", "bbb", t0.Add(time.Hour)),
+		rv("r3", "local-x", "bbb", t0.Add(2*time.Hour)),
+	} {
+		dir, err := s.Save(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"review.json", "review.md", "prompt.md", "meta.json"} {
+			if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+				t.Fatalf("missing %s", f)
+			}
+		}
+	}
+	if _, err := s.Save(rv("r1", "pr7", "aaa", t0)); err == nil {
+		t.Fatal("saving an existing id must fail: reviews are immutable")
+	}
+
+	got, ok, _ := s.ForHead(repo, "bbb", "pr7")
+	if !ok || got.Meta.ID != "r2" {
+		t.Fatalf("ForHead slug: got %v %v", got.Meta.ID, ok)
+	}
+	got, ok, _ = s.ForHead(repo, "bbb", "")
+	if !ok || got.Meta.ID != "r3" {
+		t.Fatalf("ForHead any: want newest r3, got %v", got.Meta.ID)
+	}
+	got, ok, _ = s.Previous(repo, "pr7", "bbb")
+	if !ok || got.Meta.ID != "r1" {
+		t.Fatalf("Previous: got %v", got.Meta.ID)
+	}
+	if err := s.SetPostedURL("r2", "https://x"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.Load("r2")
+	if err != nil || loaded.Meta.PostedURL != "https://x" || loaded.Result.Verdict != "ok" {
+		t.Fatalf("Load: %+v %v", loaded.Meta, err)
+	}
+	list, _ := s.List(repo)
+	if len(list) != 3 || list[0].ID != "r3" {
+		t.Fatalf("List newest first: %+v", list)
+	}
+}
+
+func TestRulesMissingNamesPath(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	_, err := s.Rules(repo)
+	if err == nil || !strings.Contains(err.Error(), s.RulesPath(repo)) {
+		t.Fatalf("want error naming %s, got %v", s.RulesPath(repo), err)
+	}
+}
+
+func TestRepoStateRoundTrip(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	want := RepoState{Checkout: "/c", DefaultBranch: "main", IndexPath: "/m/.gitnexus", IndexedCommit: "abc"}
+	if err := s.WriteState(repo, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReadState(repo)
+	if err != nil || got != want {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
