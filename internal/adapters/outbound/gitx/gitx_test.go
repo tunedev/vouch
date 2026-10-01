@@ -75,3 +75,44 @@ func TestDiffIgnoresUserDiffConfig(t *testing.T) {
 		t.Fatalf("diff must be plain, a/ b/ prefixed, 3 lines of context:\n%q", diff)
 	}
 }
+
+func TestSyncMirrorClonesFromCheckoutAndTracksOrigin(t *testing.T) {
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	seed, origin, checkout, mirror := filepath.Join(root, "seed"), filepath.Join(root, "origin.git"),
+		filepath.Join(root, "checkout"), filepath.Join(root, "mirror")
+	git(root, "init", "-q", "-b", "main", seed)
+	git(seed, "commit", "-q", "--allow-empty", "-m", "seed")
+	git(root, "clone", "-q", "--bare", seed, origin)
+	git(root, "clone", "-q", origin, checkout)
+	git(checkout, "checkout", "-qb", "feat")
+	git(checkout, "commit", "-q", "--allow-empty", "-m", "local only")
+	head := git(checkout, "rev-parse", "HEAD")
+	remote := "file://" + origin
+
+	g := Git{Timeout: time.Minute}
+	if err := g.SyncMirror(context.Background(), mirror, remote, checkout, 0, head); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(mirror, "remote", "get-url", "origin"); got != remote {
+		t.Errorf("origin url %q, want %q", got, remote)
+	}
+	if got := g.DefaultBranch(context.Background(), mirror); got != "main" {
+		t.Errorf("default branch %q, want main", got)
+	}
+	obj := filepath.Join(".git", "objects", head[:2], head[2:])
+	a, errA := os.Stat(filepath.Join(checkout, obj))
+	b, errB := os.Stat(filepath.Join(mirror, obj))
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		t.Errorf("mirror objects must come from a local clone of the checkout: %v %v", errA, errB)
+	}
+}
