@@ -37,17 +37,15 @@ func (g Git) CurrentBranch(ctx context.Context, root string) (string, error) {
 	return g.out(ctx, root, "rev-parse", "--abbrev-ref", "HEAD")
 }
 
-// SyncMirror clones or fetches the mirror, brings in local branches from the checkout and the PR head ref,
+// SyncMirror creates the mirror when missing, fetches origin, brings in local branches from the checkout and the PR head ref,
 // then checks out head detached so GitNexus indexes exactly what is reviewed.
 func (g Git) SyncMirror(ctx context.Context, mirror, remoteURL, checkout string, pr int, head string) error {
 	if _, err := os.Stat(filepath.Join(mirror, ".git")); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
+		if err := g.cloneFromCheckout(ctx, mirror, remoteURL, checkout); err != nil {
 			return err
 		}
-		if _, err := g.out(ctx, "", "clone", "--quiet", "--no-checkout", remoteURL, mirror); err != nil {
-			return err
-		}
-	} else if _, err := g.out(ctx, mirror, "fetch", "--quiet", "--prune", "origin"); err != nil {
+	}
+	if _, err := g.out(ctx, mirror, "fetch", "--quiet", "--prune", "origin"); err != nil {
 		return err
 	}
 	if _, err := g.out(ctx, mirror, "fetch", "--quiet", "--no-tags", checkout,
@@ -64,6 +62,22 @@ func (g Git) SyncMirror(ctx context.Context, mirror, remoteURL, checkout string,
 		return fmt.Errorf("head %s not reachable in mirror after fetch: %w", head, err)
 	}
 	_, err := g.out(ctx, mirror, "checkout", "--quiet", "--force", "--detach", head)
+	return err
+}
+
+// cloneFromCheckout copies the local objects, so only what the checkout lacks comes over the network,
+// then points origin and origin/HEAD at the real remote.
+func (g Git) cloneFromCheckout(ctx context.Context, mirror, remoteURL, checkout string) error {
+	if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
+		return err
+	}
+	if _, err := g.out(ctx, "", "clone", "--quiet", "--no-checkout", checkout, mirror); err != nil {
+		return err
+	}
+	if _, err := g.out(ctx, mirror, "remote", "set-url", "origin", remoteURL); err != nil {
+		return err
+	}
+	_, err := g.out(ctx, mirror, "remote", "set-head", "origin", "--auto")
 	return err
 }
 
