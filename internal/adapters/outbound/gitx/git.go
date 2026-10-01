@@ -79,7 +79,9 @@ func (g Git) MergeBase(ctx context.Context, mirror, a, b string) (string, error)
 	return g.out(ctx, mirror, "merge-base", a, b)
 }
 
+// Diff pins the format HunkLines and the prompt rely on, whatever the user's git config says.
 func (g Git) Diff(ctx context.Context, mirror, base, head string) (string, error) {
-	b, err := run.Cmd(ctx, g.Timeout, mirror, nil, "git", "diff", base, head)
+	b, err := run.Cmd(ctx, g.Timeout, mirror, nil, "git", "diff", "--no-color", "--no-ext-diff", "-U3",
+		"--src-prefix=a/", "--dst-prefix=b/", base, head)
 	return string(b), err
 }

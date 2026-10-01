@@ -1,7 +1,13 @@
 package gitx
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/tunedev/vouch/internal/core/review"
 )
@@ -36,5 +42,36 @@ func TestHunkLines(t *testing.T) {
 	}
 	if got["a.go"][5] || !got["new.go"][2] {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestDiffIgnoresUserDiffConfig(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("config", "user.email", "t@t")
+	git("config", "user.name", "t")
+	git("config", "color.diff", "always")
+	git("config", "diff.noprefix", "true")
+	git("config", "diff.context", "0")
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("1\n2\n3\n4\n5\n"), 0o644)
+	git("add", ".")
+	git("commit", "-qm", "one")
+	base := git("rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("1\n2\nthree\n4\n5\n"), 0o644)
+	git("commit", "-qam", "two")
+
+	diff, err := Git{Timeout: time.Minute}.Diff(context.Background(), dir, base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(diff, "\x1b") || !strings.Contains(diff, "+++ b/a.go") || !strings.Contains(diff, "@@ -1,5 +1,5 @@") {
+		t.Fatalf("diff must be plain, a/ b/ prefixed, 3 lines of context:\n%q", diff)
 	}
 }
