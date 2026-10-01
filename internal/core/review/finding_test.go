@@ -8,12 +8,12 @@ import (
 func TestParseResultValidates(t *testing.T) {
 	ok := `{"verdict":"ship","findings":[{"path":"a.go","line":3,"severity":"major","body":"b","evidence":"e"}]}`
 	r, err := ParseResult([]byte(ok))
-	if err != nil || len(*r.Findings) != 1 {
+	if err != nil || len(r.Findings) != 1 {
 		t.Fatalf("got %v %v", r, err)
 	}
 	emptyOk := `{"verdict":"ship","findings":[]}`
 	r, err = ParseResult([]byte(emptyOk))
-	if err != nil || len(*r.Findings) != 0 {
+	if err != nil || len(r.Findings) != 0 {
 		t.Fatalf("empty findings should be valid: got %v %v", r, err)
 	}
 	bad := map[string]string{
@@ -36,8 +36,7 @@ func TestParseResultValidates(t *testing.T) {
 }
 
 func TestAtOrAbove(t *testing.T) {
-	findings := []Finding{{Severity: Nit}, {Severity: Blocker}, {Severity: Major}}
-	r := Result{Findings: &findings}
+	r := Result{Findings: []Finding{{Severity: Nit}, {Severity: Blocker}, {Severity: Major}}}
 	if n := len(r.AtOrAbove(Major)); n != 2 {
 		t.Fatalf("want 2, got %d", n)
 	}
