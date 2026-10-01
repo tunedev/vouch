@@ -135,3 +135,31 @@ func postSteps(cfg config.Config) app.PostSteps {
 		SetPostedURL: st.SetPostedURL,
 	}
 }
+
+func gateSteps(cfg config.Config) app.GateSteps {
+	st := store.Store{Home: cfg.Home}
+	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	min, _ := review.ParseSeverity(cfg.GateSeverity)
+	return app.GateSteps{
+		Head: func(ctx context.Context, dir string) (review.RepoID, string, error) {
+			root, err := g.Toplevel(ctx, dir)
+			if err != nil {
+				return review.RepoID{}, "", err
+			}
+			url, err := g.RemoteURL(ctx, root)
+			if err != nil {
+				return review.RepoID{}, "", err
+			}
+			repo, err := gitx.ParseRepoID(url)
+			if err != nil {
+				return repo, "", err
+			}
+			head, err := g.RevParse(ctx, root, "HEAD")
+			return repo, head, err
+		},
+		Rules:   st.Rules,
+		ForHead: st.ForHead,
+		Min:     min,
+		Enabled: cfg.GateEnabled,
+	}
+}

@@ -295,3 +295,34 @@ func TestPostInlineAndOutsideDiff(t *testing.T) {
 		t.Fatal("posted_url must be recorded in meta.json")
 	}
 }
+
+func TestGateDecisions(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "rules.md") {
+		t.Fatalf("no rules: %d %s", code, errOut)
+	}
+	w.writeRules()
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "run vouch review") {
+		t.Fatalf("no review: %d %s", code, errOut)
+	}
+	w.setCodexOutput(`{"verdict":"no","findings":[{"path":"calc.go","line":4,"severity":"blocker","body":"drops data","evidence":"e"}]}`)
+	w.vouch("", "review")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "drops data") {
+		t.Fatalf("blocker: %d %s", code, errOut)
+	}
+	w.setCodexOutput(`{"verdict":"ok","findings":[{"path":"calc.go","line":4,"severity":"minor","body":"meh","evidence":"e"}]}`)
+	w.vouch("", "review", "--refresh")
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("clean: %d %s", code, errOut)
+	}
+}
+
+func TestGateBlocksAfterNewCommit(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	w.commit("later")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "no review for") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+}

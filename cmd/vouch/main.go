@@ -46,6 +46,14 @@ func run(args []string) int {
 		return cmdPost(ctx, cfg, args[1:])
 	case "list":
 		return cmdList(ctx, cfg)
+	case "gate":
+		cwd, _ := os.Getwd()
+		d := app.Gate(ctx, gateSteps(cfg), cwd)
+		if d.Allow {
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, d.Reason)
+		return 2
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return 2
