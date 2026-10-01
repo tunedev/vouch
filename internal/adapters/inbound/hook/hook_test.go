@@ -20,6 +20,16 @@ func TestShouldGate(t *testing.T) {
 		{"git status", "", false},
 		{"echo git push", "", false},
 		{"ls", "", false},
+		{"git add .\ngit push", "/w", true},
+		{"(git push)", "/w", true},
+		{"{ git push; }", "/w", true},
+		{"git --no-pager push", "/w", true},
+		{"git -c core.x=y push origin", "/w", true},
+		{"git --git-dir=.git push", "/w", true},
+		{"cd ../repo && git push", "/repo", true},
+		{"cd /abs && git -C sub push", "/abs/sub", true},
+		{"git push-foo", "", false},
+		{"git log --oneline", "", false},
 	}
 	for _, c := range cases {
 		dir, gate := ShouldGate(c.cmd, "/w")

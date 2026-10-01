@@ -19,30 +19,60 @@ type Payload struct {
 }
 
 var (
-	segments   = regexp.MustCompile(`&&|\|\||;|\|`)
-	assigns    = regexp.MustCompile(`^(\w+=\S*\s+)*`)
-	gitPush    = regexp.MustCompile(`^git(?:\s+-C\s+(\S+))?\s+push\b`)
-	ghPRCreate = regexp.MustCompile(`^gh\s+pr\s+create\b`)
+	segments = regexp.MustCompile(`&&|\|\||;|\||&|\n`)
+	assigns  = regexp.MustCompile(`^(\w+=\S*\s+)*`)
 )
 
 // ShouldGate reports whether command pushes or opens a PR, and the directory it acts on.
+// A preceding `cd <path>` segment changes the directory for later segments.
 func ShouldGate(command, cwd string) (string, bool) {
+	dir := cwd
 	for _, seg := range segments.Split(command, -1) {
-		s := assigns.ReplaceAllString(strings.TrimSpace(seg), "")
-		if m := gitPush.FindStringSubmatch(s); m != nil {
-			if m[1] == "" {
-				return cwd, true
-			}
-			if filepath.IsAbs(m[1]) {
-				return m[1], true
-			}
-			return filepath.Join(cwd, m[1]), true
+		s := strings.TrimRight(strings.TrimLeft(strings.TrimSpace(seg), "({ \t"), ")} \t")
+		words := strings.Fields(assigns.ReplaceAllString(s, ""))
+		if len(words) == 0 {
+			continue
 		}
-		if ghPRCreate.MatchString(s) {
-			return cwd, true
+		switch words[0] {
+		case "cd":
+			if len(words) > 1 {
+				dir = resolve(dir, words[1])
+			}
+		case "git":
+			if d, ok := gitPushDir(words[1:], dir); ok {
+				return d, true
+			}
+		case "gh":
+			if len(words) > 2 && words[1] == "pr" && words[2] == "create" {
+				return dir, true
+			}
 		}
 	}
 	return "", false
+}
+
+// gitPushDir skips git global options and reports whether the subcommand is push.
+func gitPushDir(args []string, dir string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-C" && i+1 < len(args):
+			i++
+			dir = resolve(dir, args[i])
+		case a == "-c" && i+1 < len(args):
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			return dir, a == "push"
+		}
+	}
+	return "", false
+}
+
+func resolve(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(base, p)
 }
 
 func Deny(reason string) []byte {
