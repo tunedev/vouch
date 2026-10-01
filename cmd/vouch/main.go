@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 
+	"github.com/tunedev/vouch/internal/adapters/inbound/hook"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/config"
@@ -54,6 +57,10 @@ func run(args []string) int {
 		}
 		fmt.Fprintln(os.Stderr, d.Reason)
 		return 2
+	case "hook":
+		return cmdHook(ctx, cfg)
+	case "install-hook":
+		return cmdInstallHook()
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return 2
@@ -139,5 +146,42 @@ func cmdPost(ctx context.Context, cfg config.Config, args []string) int {
 		return fail(err)
 	}
 	fmt.Println(url)
+	return 0
+}
+
+func cmdHook(ctx context.Context, cfg config.Config) int {
+	var p hook.Payload
+	if err := json.NewDecoder(os.Stdin).Decode(&p); err != nil {
+		return 0
+	}
+	dir, gate := hook.ShouldGate(p.ToolInput.Command, p.Cwd)
+	if !gate {
+		return 0
+	}
+	if d := app.Gate(ctx, gateSteps(cfg), dir); !d.Allow {
+		os.Stdout.Write(hook.Deny(d.Reason))
+	}
+	return 0
+}
+
+func cmdInstallHook() int {
+	exe, err := os.Executable()
+	if err != nil {
+		return fail(err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	changed, err := hook.Install(path, exe+" hook")
+	if err != nil {
+		return fail(err)
+	}
+	if changed {
+		fmt.Println("vouch: hook added to", path)
+	} else {
+		fmt.Println("vouch: hook already present in", path)
+	}
 	return 0
 }

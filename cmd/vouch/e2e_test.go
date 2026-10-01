@@ -326,3 +326,42 @@ func TestGateBlocksAfterNewCommit(t *testing.T) {
 		t.Fatalf("%d %s", code, errOut)
 	}
 }
+
+func hookInput(cmd, cwd string) string {
+	b, _ := json.Marshal(map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": cmd}, "cwd": cwd})
+	return string(b)
+}
+
+func TestHookDeniesPushWithoutReview(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	out, _, code := w.vouch(hookInput("git add . && git push origin feat", w.checkout), "hook")
+	if code != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "no review for") {
+		t.Fatalf("code %d out %s", code, out)
+	}
+	w.vouch("", "review")
+	if out, _, _ := w.vouch(hookInput("git push", w.checkout), "hook"); out != "" {
+		t.Fatalf("clean review must allow, got %s", out)
+	}
+	if out, _, _ := w.vouch(hookInput("ls -la", w.checkout), "hook"); out != "" {
+		t.Fatalf("non-push must pass through, got %s", out)
+	}
+}
+
+func TestHookAllowsOutsideGitRepo(t *testing.T) {
+	w := newWorld(t)
+	out, _, code := w.vouch(hookInput("git push", t.TempDir()), "hook")
+	if code != 0 || out != "" {
+		t.Fatalf("code %d out %s", code, out)
+	}
+}
+
+func TestInstallHookWritesGlobalSettings(t *testing.T) {
+	w := newWorld(t)
+	w.vouch("", "install-hook")
+	out, _, _ := w.vouch("", "install-hook")
+	b, _ := os.ReadFile(filepath.Join(filepath.Dir(w.home), ".claude", "settings.json"))
+	if !strings.Contains(out, "already present") || strings.Count(string(b), " hook\"") != 1 {
+		t.Fatalf("out %s settings %s", out, b)
+	}
+}
