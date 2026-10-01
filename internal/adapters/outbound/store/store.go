@@ -1,0 +1,199 @@
+// Package store keeps vouch state on the filesystem under the vouch home.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/tunedev/vouch/internal/core/review"
+)
+
+type Store struct{ Home string }
+
+type RepoState struct {
+	Checkout      string `toml:"checkout"`
+	DefaultBranch string `toml:"default_branch"`
+	IndexPath     string `toml:"index_path"`
+	IndexedCommit string `toml:"indexed_commit"`
+}
+
+func (s Store) RepoDir(r review.RepoID) string    { return filepath.Join(s.Home, "repos", r.Path()) }
+func (s Store) RulesPath(r review.RepoID) string  { return filepath.Join(s.RepoDir(r), "rules.md") }
+func (s Store) MirrorDir(r review.RepoID) string  { return filepath.Join(s.RepoDir(r), "mirror") }
+func (s Store) reviewsDir(r review.RepoID) string { return filepath.Join(s.RepoDir(r), "reviews") }
+
+func (s Store) Rules(r review.RepoID) (string, error) {
+	b, err := os.ReadFile(s.RulesPath(r))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("no review rules for %s: create %s", r, s.RulesPath(r))
+	}
+	return string(b), err
+}
+
+func (s Store) Save(rv review.Review) (string, error) {
+	dir, err := s.newDir(rv.Meta)
+	if err != nil {
+		return "", err
+	}
+	result, _ := json.MarshalIndent(rv.Result, "", "  ")
+	return dir, writeAll(dir, map[string][]byte{
+		"review.json": result,
+		"review.md":   []byte(rv.Markdown),
+		"prompt.md":   []byte(rv.Prompt),
+		"meta.json":   mustJSON(rv.Meta),
+	})
+}
+
+func (s Store) SaveInvalid(m review.Meta, prompt string, raw []byte) (string, error) {
+	dir, err := s.newDir(m)
+	if err != nil {
+		return "", err
+	}
+	return dir, writeAll(dir, map[string][]byte{
+		"prompt.md": []byte(prompt), "meta.json": mustJSON(m), "raw-output.txt": raw,
+	})
+}
+
+func (s Store) newDir(m review.Meta) (string, error) {
+	dir := filepath.Join(s.reviewsDir(m.Repo), m.ID)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return "", fmt.Errorf("review %s: %w", m.ID, err)
+	}
+	return dir, nil
+}
+
+func writeAll(dir string, files map[string][]byte) error {
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return b
+}
+
+func (s Store) Load(id string) (review.Review, error) {
+	matches, _ := filepath.Glob(filepath.Join(s.Home, "repos", "*", "*", "*", "reviews", id))
+	if len(matches) != 1 {
+		return review.Review{}, fmt.Errorf("review %s not found", id)
+	}
+	return loadDir(matches[0])
+}
+
+func loadDir(dir string) (review.Review, error) {
+	var rv review.Review
+	if err := readJSON(filepath.Join(dir, "meta.json"), &rv.Meta); err != nil {
+		return rv, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "review.json"))
+	if err != nil {
+		return rv, fmt.Errorf("review %s has no valid result: %w", rv.Meta.ID, err)
+	}
+	if err := json.Unmarshal(raw, &rv.Result); err != nil {
+		return rv, err
+	}
+	md, _ := os.ReadFile(filepath.Join(dir, "review.md"))
+	prompt, _ := os.ReadFile(filepath.Join(dir, "prompt.md"))
+	rv.Markdown, rv.Prompt = string(md), string(prompt)
+	return rv, nil
+}
+
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// all returns every valid review for repo, newest first. Invalid-output runs are skipped.
+func (s Store) all(r review.RepoID) ([]review.Review, error) {
+	entries, err := os.ReadDir(s.reviewsDir(r))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []review.Review
+	for _, e := range entries {
+		rv, err := loadDir(filepath.Join(s.reviewsDir(r), e.Name()))
+		if err == nil {
+			out = append(out, rv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Meta.StartedAt.After(out[j].Meta.StartedAt) })
+	return out, nil
+}
+
+func (s Store) ForHead(r review.RepoID, head, slug string) (review.Review, bool, error) {
+	all, err := s.all(r)
+	for _, rv := range all {
+		if rv.Meta.HeadSHA == head && (slug == "" || rv.Meta.Slug == slug) {
+			return rv, true, nil
+		}
+	}
+	return review.Review{}, false, err
+}
+
+func (s Store) Previous(r review.RepoID, slug, excludeHead string) (review.Review, bool, error) {
+	all, err := s.all(r)
+	for _, rv := range all {
+		if rv.Meta.Slug == slug && rv.Meta.HeadSHA != excludeHead {
+			return rv, true, nil
+		}
+	}
+	return review.Review{}, false, err
+}
+
+func (s Store) List(r review.RepoID) ([]review.Meta, error) {
+	all, err := s.all(r)
+	metas := make([]review.Meta, len(all))
+	for i, rv := range all {
+		metas[i] = rv.Meta
+	}
+	return metas, err
+}
+
+func (s Store) SetPostedURL(id, url string) error {
+	rv, err := s.Load(id)
+	if err != nil {
+		return err
+	}
+	rv.Meta.PostedURL = url
+	return os.WriteFile(filepath.Join(s.reviewsDir(rv.Meta.Repo), id, "meta.json"), mustJSON(rv.Meta), 0o644)
+}
+
+func (s Store) ReadState(r review.RepoID) (RepoState, error) {
+	var st RepoState
+	_, err := toml.DecodeFile(filepath.Join(s.RepoDir(r), "repo.toml"), &st)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	return st, err
+}
+
+func (s Store) WriteState(r review.RepoID, st RepoState) error {
+	if err := os.MkdirAll(s.RepoDir(r), 0o755); err != nil {
+		return err
+	}
+	f, err := os.Create(filepath.Join(s.RepoDir(r), "repo.toml"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return toml.NewEncoder(f).Encode(st)
+}
