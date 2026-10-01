@@ -39,7 +39,8 @@ func Gate(ctx context.Context, s GateSteps, dir string) Decision {
 		return Decision{Reason: "vouch: " + err.Error()}
 	}
 	if !ok {
-		return Decision{Reason: fmt.Sprintf("vouch: no review for %s: run vouch review, check the findings with the user, then retry", head[:7])}
+		return Decision{Reason: fmt.Sprintf("vouch: no review for %s: run vouch review in the background (it can take many minutes) "+
+			"or ask the user to run it, check the findings with the user, then retry", head[:7])}
 	}
 	blocking := rv.Result.AtOrAbove(s.Min)
 	if len(blocking) == 0 {
