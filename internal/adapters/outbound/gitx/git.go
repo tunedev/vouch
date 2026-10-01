@@ -1,0 +1,85 @@
+// Package gitx runs git against the user's checkout (read-only) and the mirror vouch owns.
+package gitx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tunedev/vouch/internal/run"
+)
+
+type Git struct{ Timeout time.Duration }
+
+func (g Git) out(ctx context.Context, dir string, args ...string) (string, error) {
+	b, err := run.Cmd(ctx, g.Timeout, dir, nil, "git", args...)
+	return strings.TrimSpace(string(b)), err
+}
+
+func (g Git) Toplevel(ctx context.Context, dir string) (string, error) {
+	return g.out(ctx, dir, "rev-parse", "--show-toplevel")
+}
+
+func (g Git) RemoteURL(ctx context.Context, root string) (string, error) {
+	return g.out(ctx, root, "remote", "get-url", "origin")
+}
+
+func (g Git) RevParse(ctx context.Context, dir, ref string) (string, error) {
+	return g.out(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
+}
+
+func (g Git) CurrentBranch(ctx context.Context, root string) (string, error) {
+	return g.out(ctx, root, "rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// SyncMirror clones or fetches the mirror, brings in local branches from the checkout and the PR head ref,
+// then checks out head detached so GitNexus indexes exactly what is reviewed.
+func (g Git) SyncMirror(ctx context.Context, mirror, remoteURL, checkout string, pr int, head string) error {
+	if _, err := os.Stat(filepath.Join(mirror, ".git")); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
+			return err
+		}
+		if _, err := g.out(ctx, "", "clone", "--quiet", "--no-checkout", remoteURL, mirror); err != nil {
+			return err
+		}
+	} else if _, err := g.out(ctx, mirror, "fetch", "--quiet", "--prune", "origin"); err != nil {
+		return err
+	}
+	if _, err := g.out(ctx, mirror, "fetch", "--quiet", "--no-tags", checkout,
+		"+refs/heads/*:refs/vouch/local/*", "+HEAD:refs/vouch/local-HEAD"); err != nil {
+		return err
+	}
+	if pr > 0 {
+		ref := "refs/pull/" + strconv.Itoa(pr) + "/head"
+		if _, err := g.out(ctx, mirror, "fetch", "--quiet", "origin", "+"+ref+":refs/vouch/"+ref); err != nil {
+			return err
+		}
+	}
+	if _, err := g.RevParse(ctx, mirror, head); err != nil {
+		return fmt.Errorf("head %s not reachable in mirror after fetch: %w", head, err)
+	}
+	_, err := g.out(ctx, mirror, "checkout", "--quiet", "--force", "--detach", head)
+	return err
+}
+
+func (g Git) DefaultBranch(ctx context.Context, mirror string) string {
+	ref, err := g.out(ctx, mirror, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return "main"
+	}
+	return strings.TrimPrefix(ref, "origin/")
+}
+
+func (g Git) MergeBase(ctx context.Context, mirror, a, b string) (string, error) {
+	return g.out(ctx, mirror, "merge-base", a, b)
+}
+
+func (g Git) Diff(ctx context.Context, mirror, base, head string) (string, error) {
+	b, err := run.Cmd(ctx, g.Timeout, mirror, nil, "git", "diff", base, head)
+	return string(b), err
+}
