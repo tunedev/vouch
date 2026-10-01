@@ -29,7 +29,7 @@ func (r Resolver) Resolve(ctx context.Context, cwd, arg string) (review.Target, 
 	if err != nil {
 		return review.Target{}, err
 	}
-	id, err := gitx.ParseRepoID(url)
+	id, err := r.Git.RepoID(ctx, root)
 	if err != nil {
 		return review.Target{}, err
 	}
