@@ -40,8 +40,8 @@ type Finding struct {
 }
 
 type Result struct {
-	Verdict  string    `json:"verdict"`
-	Findings []Finding `json:"findings"`
+	Verdict  string     `json:"verdict"`
+	Findings *[]Finding `json:"findings"`
 }
 
 // ParseResult decodes reviewer output and rejects anything outside the schema.
@@ -56,15 +56,19 @@ func ParseResult(raw []byte) (Result, error) {
 	if r.Verdict == "" {
 		errs = append(errs, errors.New("verdict is empty"))
 	}
-	for i, f := range r.Findings {
-		if _, err := ParseSeverity(string(f.Severity)); err != nil {
-			errs = append(errs, fmt.Errorf("finding %d: severity: %w", i, err))
-		}
-		if f.Path == "" {
-			errs = append(errs, fmt.Errorf("finding %d: path is empty", i))
-		}
-		if f.Line < 1 {
-			errs = append(errs, fmt.Errorf("finding %d: line must be >= 1", i))
+	if r.Findings == nil {
+		errs = append(errs, errors.New("findings is missing or null"))
+	} else {
+		for i, f := range *r.Findings {
+			if _, err := ParseSeverity(string(f.Severity)); err != nil {
+				errs = append(errs, fmt.Errorf("finding %d: severity: %w", i, err))
+			}
+			if f.Path == "" {
+				errs = append(errs, fmt.Errorf("finding %d: path is empty", i))
+			}
+			if f.Line < 1 {
+				errs = append(errs, fmt.Errorf("finding %d: line must be >= 1", i))
+			}
 		}
 	}
 	return r, errors.Join(errs...)
@@ -72,7 +76,10 @@ func ParseResult(raw []byte) (Result, error) {
 
 func (r Result) AtOrAbove(min Severity) []Finding {
 	var out []Finding
-	for _, f := range r.Findings {
+	if r.Findings == nil {
+		return out
+	}
+	for _, f := range *r.Findings {
 		if f.Severity.AtLeast(min) {
 			out = append(out, f)
 		}
