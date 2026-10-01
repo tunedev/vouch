@@ -27,7 +27,7 @@ type envelope struct {
 }
 
 func (c Claude) Review(ctx context.Context, req ports.ReviewRequest) (ports.ReviewOutput, error) {
-	args := []string{"-p", "--output-format", "json", "--json-schema", string(req.Schema)}
+	args := []string{"-p", "--output-format", "json", "--json-schema", string(req.Schema), "--permission-mode", "plan"}
 	if c.Model != "" {
 		args = append(args, "--model", c.Model)
 	}
