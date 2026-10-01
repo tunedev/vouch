@@ -35,3 +35,19 @@ func TestInvalidConfigFailsLoudly(t *testing.T) {
 		t.Fatalf("want timeout error, got %v", err)
 	}
 }
+
+func TestUnknownConfigKeyFails(t *testing.T) {
+	home := t.TempDir()
+	os.WriteFile(filepath.Join(home, "config.toml"), []byte("review_timout = \"5m\"\n"), 0o644)
+	_, err := Load(home, env(nil))
+	if err == nil || !strings.Contains(err.Error(), "unknown key(s): review_timout") {
+		t.Fatalf("want unknown key error, got %v", err)
+	}
+}
+
+func TestSandboxMustBeReadOnly(t *testing.T) {
+	_, err := Load(t.TempDir(), env(map[string]string{"VOUCH_SANDBOX": "danger-full-access"}))
+	if err == nil || !strings.Contains(err.Error(), "sandbox") {
+		t.Fatalf("want sandbox error, got %v", err)
+	}
+}
