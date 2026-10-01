@@ -255,3 +255,43 @@ func TestMissingRulesFailsWithPath(t *testing.T) {
 		t.Fatal("must fail before calling the reviewer")
 	}
 }
+
+func TestPostInlineAndOutsideDiff(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	head := w.git(w.checkout, "rev-parse", "HEAD")
+	w.setCodexOutput(`{"verdict":"two notes","findings":[` +
+		`{"path":"calc.go","line":4,"severity":"major","body":"in diff","evidence":"e"},` +
+		`{"path":"calc.go","line":99,"severity":"minor","body":"outside","evidence":"e"}]}`)
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+
+	if _, errOut, code := w.vouch("", "post", id); code == 0 || !strings.Contains(errOut, "--pr") {
+		t.Fatalf("local review without PR must ask for --pr: %d %s", code, errOut)
+	}
+	out, errOut, code := w.vouch("", "post", "--pr", "7", id)
+	if code != 0 || !strings.Contains(out, "pullrequestreview-1") {
+		t.Fatalf("code %d: %s %s", code, out, errOut)
+	}
+	var p struct {
+		CommitID string `json:"commit_id"`
+		Event    string `json:"event"`
+		Body     string `json:"body"`
+		Comments []struct {
+			Path string `json:"path"`
+			Line int    `json:"line"`
+		} `json:"comments"`
+	}
+	b, _ := os.ReadFile(filepath.Join(w.logs, "gh-api.payload"))
+	json.Unmarshal(b, &p)
+	if p.CommitID != head || p.Event != "COMMENT" || len(p.Comments) != 1 || p.Comments[0].Line != 4 || !strings.Contains(p.Body, "calc.go:99") {
+		t.Fatalf("payload %s", b)
+	}
+	args, _ := os.ReadFile(filepath.Join(w.logs, "gh-api.args"))
+	if !strings.Contains(string(args), "repos/acme/widget/pulls/7/reviews") {
+		t.Fatalf("args %s", args)
+	}
+	if m := w.meta(w.reviewDirs()[0]); m["posted_url"] == nil {
+		t.Fatal("posted_url must be recorded in meta.json")
+	}
+}
