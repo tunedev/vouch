@@ -9,6 +9,8 @@ import (
 	"github.com/tunedev/vouch/internal/core/review"
 )
 
+var head = []string{"HEAD"}
+
 func gateWith(rv review.Review, found bool) GateSteps {
 	return GateSteps{
 		Repo: func(context.Context, string) (review.RepoID, error) { return review.RepoID{}, nil },
@@ -26,7 +28,7 @@ func gateWith(rv review.Review, found bool) GateSteps {
 }
 
 func TestGateNoReviewSaysHowToRunIt(t *testing.T) {
-	d := Gate(context.Background(), gateWith(review.Review{}, false), "")
+	d := Gate(context.Background(), gateWith(review.Review{}, false), "", head)
 	for _, want := range []string{"no review for aaaaaaaaaaaa-bbbbbbbbbbbb", "vouch review --background", "many minutes",
 		"ask the user", "Check the findings with the user"} {
 		if d.Allow || !strings.Contains(d.Reason, want) {
@@ -38,7 +40,7 @@ func TestGateNoReviewSaysHowToRunIt(t *testing.T) {
 func TestGateArchivedReviewWinsOverRunningLock(t *testing.T) {
 	s := gateWith(review.Review{}, true)
 	s.Running = func(string) (time.Time, bool) { return time.Now(), true }
-	if d := Gate(context.Background(), s, ""); !d.Allow {
+	if d := Gate(context.Background(), s, "", head); !d.Allow {
 		t.Fatalf("an archived clean review must decide: %+v", d)
 	}
 }
@@ -46,7 +48,7 @@ func TestGateArchivedReviewWinsOverRunningLock(t *testing.T) {
 func TestGateAllowsRepoNotOptedIn(t *testing.T) {
 	s := gateWith(review.Review{}, false)
 	s.OptedIn = func(review.RepoID) bool { return false }
-	if d := Gate(context.Background(), s, ""); !d.Allow || d.Rule != "not opted in" {
+	if d := Gate(context.Background(), s, "", head); !d.Allow || d.Rule != "not opted in" {
 		t.Fatalf("%+v", d)
 	}
 }
@@ -54,18 +56,34 @@ func TestGateAllowsRepoNotOptedIn(t *testing.T) {
 func TestGateNeedsAckForNonBlockingFindings(t *testing.T) {
 	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
 		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}}
-	d := Gate(context.Background(), gateWith(rv, true), "")
+	d := Gate(context.Background(), gateWith(rv, true), "", head)
 	for _, want := range []string{"meh", "Only the user can acknowledge", "! vouch ack"} {
 		if d.Allow || d.Rule != "unacked" || !strings.Contains(d.Reason, want) {
 			t.Errorf("unacked: missing %q: %+v", want, d)
 		}
 	}
 	rv.AckedAt = time.Now()
-	if d := Gate(context.Background(), gateWith(rv, true), ""); !d.Allow || d.Rule != "acked" {
+	if d := Gate(context.Background(), gateWith(rv, true), "", head); !d.Allow || d.Rule != "acked" {
 		t.Fatalf("acked: %+v", d)
 	}
 	rv.Result.Findings[0].Severity = review.Blocker
-	if d := Gate(context.Background(), gateWith(rv, true), ""); d.Allow {
+	if d := Gate(context.Background(), gateWith(rv, true), "", head); d.Allow {
 		t.Fatal("an ack must not clear a blocker")
+	}
+}
+
+func TestGateRefusesWhenAnyRevIsUnreviewed(t *testing.T) {
+	s := gateWith(review.Review{}, false)
+	s.Snapshot = func(_ context.Context, _, rev string) (review.Snapshot, error) {
+		return review.Snapshot{HeadTree: strings.Repeat(rev, 40), BaseTree: strings.Repeat("0", 40)}, nil
+	}
+	s.ForKey = func(_ review.RepoID, key string) (review.Review, bool, error) {
+		return review.Review{}, key[0] == 'a', nil
+	}
+	if d := Gate(context.Background(), s, "", []string{"a", "b"}); d.Allow || !strings.Contains(d.Reason, "no review for bbbbbbbbbbbb") {
+		t.Fatalf("%+v", d)
+	}
+	if d := Gate(context.Background(), s, "", []string{"a"}); !d.Allow {
+		t.Fatalf("%+v", d)
 	}
 }

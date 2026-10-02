@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tunedev/vouch/internal/core/review"
+	"github.com/tunedev/vouch/internal/logx"
 )
 
 // Decision is the gate's answer; Rule names the row of the gate table that decided it.
@@ -29,31 +30,53 @@ type GateSteps struct {
 	Enabled  bool
 }
 
-// Gate allows a push only when the code at HEAD has an archived review that passes.
-// Directories outside a git repo with an origin, and repos without rules, are not gated.
-func Gate(ctx context.Context, s GateSteps, dir string) Decision {
-	d := decide(ctx, s, dir)
-	slog.InfoContext(ctx, "gate", "rule", d.Rule, "allow", d.Allow)
-	return d
-}
-
-func decide(ctx context.Context, s GateSteps, dir string) Decision {
+// Gate allows a push only when the code at every rev in dir's checkout has an archived review that passes,
+// and reports the first refusal. Directories outside a git repo with an origin, and repos without rules,
+// are not gated, and neither is a push of no revs.
+func Gate(ctx context.Context, s GateSteps, dir string, revs []string) Decision {
 	if !s.Enabled {
-		return Decision{Allow: true, Rule: "disabled"}
+		return logged(ctx, Decision{Allow: true, Rule: "disabled"})
 	}
 	repo, err := s.Repo(ctx, dir)
 	if err != nil {
 		slog.InfoContext(ctx, "gate: no repo", "error", err.Error())
-		return Decision{Allow: true, Rule: "no repo"}
+		return logged(ctx, Decision{Allow: true, Rule: "no repo"})
 	}
+	ctx = logx.With(ctx, "repo", repo.String())
 	if !s.OptedIn(repo) {
-		return Decision{Allow: true, Rule: "not opted in"}
+		return logged(ctx, Decision{Allow: true, Rule: "not opted in"})
 	}
-	snap, err := s.Snapshot(ctx, dir, "HEAD")
+	if len(revs) == 0 {
+		return logged(ctx, Decision{Allow: true, Rule: "nothing pushed"})
+	}
+	var d Decision
+	for _, rev := range revs {
+		if d = gateRev(logx.With(ctx, "rev", rev), s, repo, dir, rev); !d.Allow {
+			return d
+		}
+	}
+	return d
+}
+
+// gateRev decides the code at one rev, and logs the decision under its review key.
+func gateRev(ctx context.Context, s GateSteps, repo review.RepoID, dir, rev string) Decision {
+	snap, err := s.Snapshot(ctx, dir, rev)
 	if err != nil {
-		return Decision{Rule: "snapshot failed", Reason: "vouch: " + snapshotFailed(repo, err).Error()}
+		return logged(ctx, Decision{Rule: "snapshot failed", Reason: "vouch: " + snapshotFailed(repo, err).Error()})
+	}
+	if snap.HeadTree == snap.BaseTree {
+		return logged(ctx, Decision{Allow: true, Rule: "empty diff"})
 	}
 	key := snap.Key()
+	return logged(logx.With(ctx, "key", key), decide(s, repo, key))
+}
+
+func logged(ctx context.Context, d Decision) Decision {
+	slog.InfoContext(ctx, "gate", "rule", d.Rule, "allow", d.Allow)
+	return d
+}
+
+func decide(s GateSteps, repo review.RepoID, key string) Decision {
 	rv, ok, err := s.ForKey(repo, key)
 	if err != nil {
 		return Decision{Rule: "error", Reason: "vouch: " + err.Error()}
