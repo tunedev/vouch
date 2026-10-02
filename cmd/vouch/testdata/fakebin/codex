@@ -6,6 +6,7 @@ case "$1" in
 esac
 echo x >> "$FAKE_LOGS/codex.calls"
 if [ -f "$FAKE_LOGS/codex.fail-once" ]; then rm "$FAKE_LOGS/codex.fail-once"; echo "boom" >&2; exit 1; fi
+if [ -f "$FAKE_LOGS/codex.orphan" ]; then sleep 30 >/dev/null 2>&1 & echo $! > "$FAKE_LOGS/codex.orphan.pid"; fi
 out=""
 while [ $# -gt 0 ]; do
   [ "$1" = "-o" ] && out="$2"

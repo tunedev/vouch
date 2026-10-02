@@ -669,3 +669,17 @@ func TestDetachedRunSkipsWhenHeadMoved(t *testing.T) {
 		t.Fatalf("code %d reviews %d: %s", code, len(w.reviewDirs()), errOut)
 	}
 }
+
+func TestOrphanedGrandchildDoesNotHoldTheLock(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	os.WriteFile(filepath.Join(w.logs, "codex.orphan"), nil, 0o644)
+	w.vouch("", "review", "--background")
+	w.waitFor("detached review", func() bool { return len(w.reviewDirs()) == 1 })
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(filepath.Join(w.logs, "codex.orphan.pid")); err == nil {
+			exec.Command("kill", strings.TrimSpace(string(b))).Run()
+		}
+	})
+	w.waitFor("lock released after the detached review exits", func() bool { return !w.lockHeld() })
+}
