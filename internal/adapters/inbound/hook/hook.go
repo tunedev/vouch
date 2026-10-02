@@ -1,4 +1,4 @@
-// Package hook adapts Claude Code's PreToolUse hook to the vouch gate.
+// Package hook adapts Claude Code's PreToolUse and PostToolUse hooks to vouch.
 package hook
 
 import (
@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 type Payload struct {
-	ToolName  string `json:"tool_name"`
-	ToolInput struct {
+	HookEventName string `json:"hook_event_name"`
+	ToolName      string `json:"tool_name"`
+	ToolInput     struct {
 		Command string `json:"command"`
 	} `json:"tool_input"`
 	Cwd string `json:"cwd"`
@@ -23,10 +25,25 @@ var (
 	assigns  = regexp.MustCompile(`^(\w+=\S*\s+)*`)
 )
 
-// ShouldGate reports whether command pushes or opens a PR, and the directory it acts on.
+type Action string
+
+const (
+	Push     Action = "push"
+	PRCreate Action = "pr_create"
+	Commit   Action = "commit"
+)
+
+// Match is one action a command performs and the directory it acts on.
+type Match struct {
+	Action Action
+	Dir    string
+}
+
+// Classify lists, in order, the pushes, PR creations and commits in command.
 // A preceding `cd <path>` segment changes the directory for later segments.
-func ShouldGate(command, cwd string) (string, bool) {
+func Classify(command, cwd string) []Match {
 	dir := cwd
+	var ms []Match
 	for _, seg := range segments.Split(command, -1) {
 		s := strings.TrimRight(strings.TrimLeft(strings.TrimSpace(seg), "({ \t"), ")} \t")
 		words := strings.Fields(assigns.ReplaceAllString(s, ""))
@@ -39,20 +56,33 @@ func ShouldGate(command, cwd string) (string, bool) {
 				dir = resolve(dir, words[1])
 			}
 		case "git":
-			if d, ok := gitPushDir(words[1:], dir); ok {
-				return d, true
+			switch sub, d := gitSub(words[1:], dir); sub {
+			case "push":
+				ms = append(ms, Match{Push, d})
+			case "commit":
+				ms = append(ms, Match{Commit, d})
 			}
 		case "gh":
 			if len(words) > 2 && words[1] == "pr" && words[2] == "create" {
-				return dir, true
+				ms = append(ms, Match{PRCreate, dir})
 			}
 		}
 	}
-	return "", false
+	return ms
 }
 
-// gitPushDir skips git global options and reports whether the subcommand is push.
-func gitPushDir(args []string, dir string) (string, bool) {
+// Find returns the first match whose action is one of as.
+func Find(ms []Match, as ...Action) (Match, bool) {
+	for _, m := range ms {
+		if slices.Contains(as, m.Action) {
+			return m, true
+		}
+	}
+	return Match{}, false
+}
+
+// gitSub skips git global options and returns the subcommand and the directory it acts on.
+func gitSub(args []string, dir string) (string, string) {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case a == "-C" && i+1 < len(args):
@@ -62,10 +92,10 @@ func gitPushDir(args []string, dir string) (string, bool) {
 			i++
 		case strings.HasPrefix(a, "-"):
 		default:
-			return dir, a == "push"
+			return a, dir
 		}
 	}
-	return "", false
+	return "", dir
 }
 
 func resolve(base, p string) string {
@@ -82,7 +112,7 @@ func Deny(reason string) []byte {
 	return b
 }
 
-// Install adds a Bash PreToolUse hook running command to the settings file, once.
+// Install adds a Bash hook running command for PreToolUse and for PostToolUse to the settings file, once each.
 func Install(settingsPath, command string) (bool, error) {
 	settings := map[string]any{}
 	b, err := os.ReadFile(settingsPath)
@@ -98,24 +128,38 @@ func Install(settingsPath, command string) (bool, error) {
 	if hooks == nil {
 		hooks = map[string]any{}
 	}
-	pre, _ := hooks["PreToolUse"].([]any)
-	for _, entry := range pre {
-		for _, h := range asList(entry, "hooks") {
-			if m, ok := h.(map[string]any); ok && m["command"] == command {
-				return false, nil
-			}
+	changed := false
+	for _, event := range []string{"PreToolUse", "PostToolUse"} {
+		entries, _ := hooks[event].([]any)
+		if hasCommand(entries, command) {
+			continue
 		}
+		hooks[event] = append(entries, map[string]any{
+			"matcher": "Bash",
+			"hooks":   []any{map[string]any{"type": "command", "command": command, "timeout": 15, "statusMessage": "vouch"}},
+		})
+		changed = true
 	}
-	hooks["PreToolUse"] = append(pre, map[string]any{
-		"matcher": "Bash",
-		"hooks":   []any{map[string]any{"type": "command", "command": command, "timeout": 15, "statusMessage": "vouch gate"}},
-	})
+	if !changed {
+		return false, nil
+	}
 	settings["hooks"] = hooks
 	out, _ := json.MarshalIndent(settings, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
 		return false, err
 	}
 	return true, os.WriteFile(settingsPath, append(out, '\n'), 0o644)
+}
+
+func hasCommand(entries []any, command string) bool {
+	for _, entry := range entries {
+		for _, h := range asList(entry, "hooks") {
+			if m, ok := h.(map[string]any); ok && m["command"] == command {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func asList(v any, key string) []any {

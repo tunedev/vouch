@@ -440,7 +440,7 @@ func TestInstallHookWritesGlobalSettings(t *testing.T) {
 	w.vouch("", "install-hook")
 	out, _, _ := w.vouch("", "install-hook")
 	b, _ := os.ReadFile(filepath.Join(filepath.Dir(w.home), ".claude", "settings.json"))
-	if !strings.Contains(out, "already present") || strings.Count(string(b), " hook\"") != 1 {
+	if !strings.Contains(out, "already present") || strings.Count(string(b), " hook\"") != 2 {
 		t.Fatalf("out %s settings %s", out, b)
 	}
 }
@@ -773,5 +773,33 @@ func TestGitHooksPassArgsAndStdinToRepoHookFromLinkedWorktree(t *testing.T) {
 	stdin, _ := os.ReadFile(filepath.Join(w.logs, "pre-push-stdin"))
 	if !strings.HasPrefix(string(stdin), "refs/heads/wt "+head+" ") {
 		t.Fatalf("repo hook stdin = %q", stdin)
+	}
+}
+
+func hookEvent(event, cmd, cwd string) string {
+	b, _ := json.Marshal(map[string]any{"hook_event_name": event, "tool_name": "Bash",
+		"tool_input": map[string]any{"command": cmd}, "cwd": cwd})
+	return string(b)
+}
+
+func TestPostToolUseCommitStartsBackgroundReview(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	if out, _, code := w.vouch(hookEvent("PostToolUse", "git add . && git commit -m x", w.checkout), "hook"); code != 0 || out != "" {
+		t.Fatalf("code %d out %s", code, out)
+	}
+	w.waitFor("review started by PostToolUse", func() bool { return len(w.reviewDirs()) == 1 && !w.lockHeld() })
+}
+
+func TestPostToolUseSkipsRepoCoveredByGitHooks(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.git("", "config", "--global", "core.hooksPath", filepath.Join(w.home, "githooks"))
+	w.vouch(hookEvent("PostToolUse", "git commit -m x", w.checkout), "hook")
+	if w.lockHeld() || len(w.reviewDirs()) != 0 {
+		t.Fatal("a repo covered by the git post-commit hook must not get a second review")
+	}
+	if !w.logHas(func(l map[string]any) bool { return l["outcome"] == "covered by git hook" }) {
+		t.Fatal("the skip must be logged")
 	}
 }
