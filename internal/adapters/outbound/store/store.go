@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -108,6 +109,10 @@ func loadDir(dir string) (review.Review, error) {
 	md, _ := os.ReadFile(filepath.Join(dir, "review.md"))
 	prompt, _ := os.ReadFile(filepath.Join(dir, "prompt.md"))
 	rv.Markdown, rv.Prompt = string(md), string(prompt)
+	var a ack
+	if readJSON(filepath.Join(dir, "ack.json"), &a) == nil {
+		rv.AckedAt = a.AckedAt
+	}
 	return rv, nil
 }
 
@@ -176,6 +181,19 @@ func (s Store) SetPostedURL(id, url string) error {
 	}
 	rv.Meta.PostedURL = url
 	return os.WriteFile(filepath.Join(s.reviewsDir(rv.Meta.Repo), id, "meta.json"), mustJSON(rv.Meta), 0o644)
+}
+
+// Ack records that a person has seen review id's findings.
+func (s Store) Ack(id string, at time.Time) error {
+	rv, err := s.Load(id)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(s.reviewsDir(rv.Meta.Repo), id, "ack.json"), mustJSON(ack{AckedAt: at}), 0o644)
+}
+
+type ack struct {
+	AckedAt time.Time `json:"acked_at"`
 }
 
 func (s Store) ReadState(r review.RepoID) (RepoState, error) {

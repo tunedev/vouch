@@ -28,6 +28,7 @@ type Review struct {
 	Result   Result
 	Markdown string
 	Prompt   string
+	AckedAt  time.Time
 }
 
 func NewID(at time.Time, slug, head string) string {

@@ -28,9 +28,10 @@ var (
 type Action string
 
 const (
-	Push     Action = "push"
-	PRCreate Action = "pr_create"
-	Commit   Action = "commit"
+	Push      Action = "push"
+	PRCreate  Action = "pr_create"
+	Commit    Action = "commit"
+	AckAction Action = "ack"
 )
 
 // Match is one action a command performs and the directory it acts on.
@@ -65,6 +66,10 @@ func Classify(command, cwd string) []Match {
 		case "gh":
 			if len(words) > 2 && words[1] == "pr" && words[2] == "create" {
 				ms = append(ms, Match{PRCreate, dir})
+			}
+		default:
+			if filepath.Base(words[0]) == "vouch" && len(words) > 1 && words[1] == "ack" {
+				ms = append(ms, Match{AckAction, dir})
 			}
 		}
 	}

@@ -132,6 +132,17 @@ func postSteps(cfg config.Config) app.PostSteps {
 	}
 }
 
+func ackSteps(cfg config.Config) app.AckSteps {
+	st := store.Store{Home: cfg.Home}
+	return app.AckSteps{
+		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		ForKey:   st.ForKey,
+		Load:     st.Load,
+		Ack:      st.Ack,
+		Now:      time.Now,
+	}
+}
+
 func gateSteps(cfg config.Config) app.GateSteps {
 	st := store.Store{Home: cfg.Home}
 	min, _ := review.ParseSeverity(cfg.GateSeverity)

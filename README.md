@@ -39,6 +39,7 @@ A repo without `rules.md` is never gated and never reviewed in the background.
 vouch review [target]   review and archive; target: PR number or URL, branch, base...head, local
 vouch review --background   review HEAD in a detached process; returns at once
 vouch post <id>         publish an archived review to its PR
+vouch ack [id]          acknowledge a review's findings; only you, never Claude
 vouch gate              exit 0 if the code at HEAD has a review that passes
 vouch list              archived reviews for this repo
 vouch config            resolved config
@@ -49,6 +50,14 @@ vouch config            resolved config
 By `<head tree>-<merge-base tree>`, not by commit hash. An amend, squash or message
 edit that leaves the code alone reuses the review; a rebase onto a newer default branch
 does not.
+
+## Commit, review, ack, push
+
+A commit starts a background review. The gate refuses a push while the review is
+running, if it failed, or if it has findings at or above `gate_severity` (fix those).
+Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you have
+read them; Claude's hook refuses to run `vouch ack` itself. An ack belongs to the
+review, so it survives an amend that leaves the code unchanged.
 
 ## Where things live
 

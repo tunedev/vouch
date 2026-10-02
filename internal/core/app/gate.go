@@ -73,7 +73,15 @@ func judge(rv review.Review, min review.Severity) Decision {
 			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), min), blocking) +
 			"Fix them, commit, run vouch review, then retry."}
 	}
-	return Decision{Allow: true, Rule: "clean"}
+	if len(rv.Result.Findings) == 0 {
+		return Decision{Allow: true, Rule: "clean"}
+	}
+	if !rv.AckedAt.IsZero() {
+		return Decision{Allow: true, Rule: "acked"}
+	}
+	return Decision{Rule: "unacked", Reason: listFindings(
+		fmt.Sprintf("vouch: review %s has %d finding(s) nobody has acknowledged:\n", rv.Meta.ID, len(rv.Result.Findings)), rv.Result.Findings) +
+		"Show these findings to the user. Only the user can acknowledge them, by running: vouch ack (in Claude Code: ! vouch ack)"}
 }
 
 func listFindings(head string, fs []review.Finding) string {
