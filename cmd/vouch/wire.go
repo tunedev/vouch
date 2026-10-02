@@ -37,7 +37,7 @@ func preflight(ctx context.Context, cfg config.Config, tools ...string) error {
 	fixes := map[string]string{
 		"git": "install git", "gh": "install gh, then run: gh auth login",
 		"codex": "install codex, then run: codex login", "claude": "install Claude Code",
-		cfg.GitNexusBin: "run: npm i -g gitnexus",
+		cfg.GitNexusBin: "install it (npm i -g gitnexus) or set gitnexus_bin in " + filepath.Join(cfg.Home, "config.toml"),
 	}
 	for _, t := range tools {
 		if _, err := exec.LookPath(t); err != nil {

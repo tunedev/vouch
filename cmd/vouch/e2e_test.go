@@ -837,3 +837,14 @@ func TestPostToolUseSkipsRepoCoveredByGitHooks(t *testing.T) {
 		t.Fatal("the skip must be logged")
 	}
 }
+
+func TestMissingGitNexusNamesConfigKey(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.env = append(w.env, "VOUCH_GITNEXUS_BIN=gitnexus-missing")
+	_, errOut, code := w.vouch("", "review")
+	want := "set gitnexus_bin in " + filepath.Join(w.home, "config.toml")
+	if code != 1 || !strings.Contains(errOut, want) {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+}
