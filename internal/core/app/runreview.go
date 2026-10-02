@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/tunedev/vouch/internal/core/ports"
 	"github.com/tunedev/vouch/internal/core/review"
+	"github.com/tunedev/vouch/internal/logx"
 )
 
 var ErrInvalidOutput = errors.New("reviewer output failed schema validation")
@@ -30,12 +32,15 @@ type ReviewSteps struct {
 }
 
 func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool) (review.Review, bool, error) {
-	t, err := s.Resolve(ctx, cwd, arg)
-	if err != nil {
+	var t review.Target
+	if err := step(ctx, "resolve", func() (err error) { t, err = s.Resolve(ctx, cwd, arg); return }); err != nil {
 		return review.Review{}, false, fmt.Errorf("resolve target: %w", err)
 	}
+	ctx = logx.With(ctx, "repo", t.Repo.String(), "kind", string(t.Kind), "slug", t.Slug(), "head_sha", t.HeadSHA)
 	if !refresh {
-		if rv, ok, err := s.Cached(t.Repo, t.HeadSHA, t.Slug()); err != nil || ok {
+		rv, ok, err := s.Cached(t.Repo, t.HeadSHA, t.Slug())
+		slog.InfoContext(ctx, "cache lookup", "hit", ok)
+		if err != nil || ok {
 			return rv, ok, err
 		}
 	}
@@ -43,32 +48,39 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 	if err != nil {
 		return review.Review{}, false, err
 	}
-	t, mirror, err := s.Prepare(ctx, t)
-	if err != nil {
+	var mirror string
+	if err := step(ctx, "prepare", func() (err error) { t, mirror, err = s.Prepare(ctx, t); return }); err != nil {
 		return review.Review{}, false, fmt.Errorf("prepare mirror: %w", err)
 	}
-	if err := s.EnsureIndex(ctx, t, mirror); err != nil {
+	ctx = logx.With(ctx, "base_sha", t.BaseSHA, "merge_base", t.MergeBase)
+	if err := step(ctx, "index", func() error { return s.EnsureIndex(ctx, t, mirror) }); err != nil {
 		return review.Review{}, false, fmt.Errorf("index: %w", err)
 	}
-	diff, err := s.Diff(ctx, t, mirror)
-	if err != nil {
+	var diff, facts string
+	if err := step(ctx, "diff", func() (err error) { diff, err = s.Diff(ctx, t, mirror); return }); err != nil {
 		return review.Review{}, false, fmt.Errorf("diff: %w", err)
 	}
-	prompt := BuildPrompt(PromptInput{Target: t, Rules: rules, Diff: diff, Facts: s.Facts(ctx, t, mirror), Previous: previous(s, t)})
+	step(ctx, "facts", func() error { facts = s.Facts(ctx, t, mirror); return nil })
+	prompt := BuildPrompt(PromptInput{Target: t, Rules: rules, Diff: diff, Facts: facts, Previous: previous(s, t)})
 
 	started := s.Now()
-	out, err := reviewWithRetry(ctx, s, ports.ReviewRequest{Prompt: prompt, WorkDir: mirror, Schema: review.Schema})
-	if err != nil {
+	id := review.NewID(started, t.Slug(), t.HeadSHA)
+	ctx = logx.With(ctx, "review_id", id, "reviewer", s.Reviewer.Name())
+	var out ports.ReviewOutput
+	if err := step(ctx, "review", func() (err error) {
+		out, err = reviewWithRetry(ctx, s, ports.ReviewRequest{Prompt: prompt, WorkDir: mirror, Schema: review.Schema})
+		return
+	}); err != nil {
 		return review.Review{}, false, err
 	}
-	meta := newMeta(t, s.Reviewer.Name(), out, started, s.Now())
-	result, err := review.ParseResult(out.Raw)
-	if err != nil {
+	meta := newMeta(t, id, s.Reviewer.Name(), out, started, s.Now())
+	var result review.Result
+	if err := step(ctx, "parse", func() (err error) { result, err = review.ParseResult(out.Raw); return }); err != nil {
 		dir, saveErr := s.SaveInvalid(meta, prompt, out.Raw)
 		return review.Review{}, false, errors.Join(fmt.Errorf("%w (raw output in %s): %v", ErrInvalidOutput, dir, err), saveErr)
 	}
 	rv := review.Review{Meta: meta, Result: result, Markdown: review.Render(meta, result), Prompt: prompt}
-	_, err = s.Save(rv)
+	err = step(ctx, "save", func() (err error) { _, err = s.Save(rv); return })
 	return rv, false, err
 }
 
@@ -88,13 +100,16 @@ func reviewWithRetry(ctx context.Context, s ReviewSteps, req ports.ReviewRequest
 		if err == nil || !errors.Is(err, ports.ErrTransient) {
 			return out, err
 		}
+		if attempt < s.Retries {
+			slog.WarnContext(ctx, "reviewer retry", "attempt", attempt+1, "error", err.Error())
+		}
 	}
 	return ports.ReviewOutput{}, fmt.Errorf("reviewer failed after %d attempt(s): %w", s.Retries+1, err)
 }
 
-func newMeta(t review.Target, reviewer string, out ports.ReviewOutput, started, finished time.Time) review.Meta {
+func newMeta(t review.Target, id, reviewer string, out ports.ReviewOutput, started, finished time.Time) review.Meta {
 	return review.Meta{
-		ID: review.NewID(started, t.Slug(), t.HeadSHA), Repo: t.Repo, Kind: t.Kind, Label: t.Label, Slug: t.Slug(),
+		ID: id, Repo: t.Repo, Kind: t.Kind, Label: t.Label, Slug: t.Slug(),
 		PR: t.PR, BaseSHA: t.BaseSHA, HeadSHA: t.HeadSHA, MergeBase: t.MergeBase,
 		Reviewer: reviewer, ReviewerVersion: out.Version, Model: out.Model,
 		StartedAt: started, DurationMS: finished.Sub(started).Milliseconds(),
