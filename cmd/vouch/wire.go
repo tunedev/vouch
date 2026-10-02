@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/tunedev/vouch/internal/adapters/outbound/claude"
@@ -135,10 +137,16 @@ func gateSteps(cfg config.Config) app.GateSteps {
 	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	return app.GateSteps{
 		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
-		Rules:    st.Rules,
+		OptedIn:  optedIn(st),
 		ForKey:   st.ForKey,
-		Min:      min,
-		Enabled:  cfg.GateEnabled,
+		Running: func(key string) (time.Time, bool) {
+			l, ok := st.Running(key)
+			return l.Started, ok
+		},
+		Failed:  st.Failed,
+		Now:     time.Now,
+		Min:     min,
+		Enabled: cfg.GateEnabled,
 	}
 }
 
@@ -159,5 +167,54 @@ func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir string) (review.
 		}
 		snap, err := g.Snapshot(ctx, root, base, "HEAD")
 		return repo, snap, err
+	}
+}
+
+func optedIn(st store.Store) func(review.RepoID) bool {
+	return func(r review.RepoID) bool {
+		_, err := st.Rules(r)
+		return err == nil
+	}
+}
+
+func backgroundSteps(cfg config.Config) app.BackgroundSteps {
+	st := store.Store{Home: cfg.Home}
+	return app.BackgroundSteps{
+		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		OptedIn:  optedIn(st),
+		Cached:   st.ForKey,
+		Lock:     func(key string) (bool, error) { return st.Lock(key, os.Getpid(), time.Now()) },
+		Unlock:   st.Unlock,
+		Spawn:    spawn(st),
+	}
+}
+
+// spawn re-executes vouch as `review --lock-key <key>` in its own session, writing to the key's log,
+// and hands the lock to the new process.
+func spawn(st store.Store) func(ctx context.Context, dir, key string) error {
+	return func(ctx context.Context, dir, key string) error {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(st.LogPath(key)), 0o755); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(st.LogPath(key), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		c := exec.Command(exe, "review", "--lock-key", key)
+		c.Dir, c.Stdout, c.Stderr = dir, f, f
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := c.Start(); err != nil {
+			return err
+		}
+		slog.InfoContext(ctx, "background spawned", "child_pid", c.Process.Pid, "log", st.LogPath(key))
+		if err := st.SetLockPID(key, c.Process.Pid, time.Now()); err != nil {
+			return err
+		}
+		return c.Process.Release()
 	}
 }

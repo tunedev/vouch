@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -20,6 +22,7 @@ import (
 const usage = `usage: vouch <command>
 
   review [target]     review a change set and archive it
+  review --background review HEAD in a detached process
   post <review-id>    publish an archived review to its PR
   gate                exit 0 if HEAD has a clean review
   list                list archived reviews for this repo
@@ -96,7 +99,9 @@ func fail(err error) int {
 
 func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
-	refresh := fs.Bool("refresh", false, "ignore an archived review for this head")
+	refresh := fs.Bool("refresh", false, "ignore an archived review for this code")
+	background := fs.Bool("background", false, "start the review in a detached process and return")
+	lockKey := fs.String("lock-key", "", "internal: the background lock this detached run releases")
 	reviewerFlag := fs.String("reviewer", "", "codex or claude")
 	model := fs.String("model", "", "reviewer model")
 	if err := fs.Parse(args); err != nil {
@@ -111,21 +116,54 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	if err := cfg.Validate(); err != nil {
 		return fail(err)
 	}
+	cwd, _ := os.Getwd()
+	if *background {
+		out, err := app.StartBackground(ctx, backgroundSteps(cfg), cwd)
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "vouch: background review:", out)
+		return 0
+	}
+	if *lockKey != "" {
+		ctx = logx.With(ctx, "detached", true, "lock_key", *lockKey)
+		code := reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh)
+		release(ctx, store.Store{Home: cfg.Home}, *lockKey, code)
+		return code
+	}
+	return reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh)
+}
+
+func reviewNow(ctx context.Context, cfg config.Config, cwd, arg string, refresh bool) int {
 	if err := preflight(ctx, cfg, "git", "gh", cfg.Reviewer, cfg.GitNexusBin); err != nil {
 		return fail(err)
 	}
-	cwd, _ := os.Getwd()
-	rv, cached, err := app.RunReview(ctx, reviewSteps(cfg), cwd, fs.Arg(0), *refresh)
+	rv, cached, err := app.RunReview(ctx, reviewSteps(cfg), cwd, arg, refresh)
 	if err != nil {
 		return fail(err)
 	}
 	if cached {
-		fmt.Fprintf(os.Stderr, "vouch: archived review %s for head %s (use --refresh to re-run)\n", rv.Meta.ID, rv.Meta.HeadSHA[:7])
+		fmt.Fprintf(os.Stderr, "vouch: archived review %s for key %s (use --refresh to re-run)\n", rv.Meta.ID, rv.Meta.Key)
 	} else {
 		fmt.Fprintf(os.Stderr, "vouch: review %s saved\n", rv.Meta.ID)
 	}
 	fmt.Print(rv.Markdown)
 	return 0
+}
+
+// release ends a detached review: it records a failure for the gate to report, then frees the key.
+func release(ctx context.Context, st store.Store, key string, code int) {
+	var err error
+	if code == 0 {
+		err = st.ClearFailed(key)
+	} else {
+		err = st.MarkFailed(key, st.LogPath(key))
+	}
+	err = errors.Join(err, st.Unlock(key))
+	slog.InfoContext(ctx, "background finished", "exit", code)
+	if err != nil {
+		slog.ErrorContext(ctx, "background release", "error", err.Error())
+	}
 }
 
 func cmdList(ctx context.Context, cfg config.Config) int {
