@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -136,7 +137,30 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	return reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh, false)
 }
 
+// reviewNow runs a review while holding the repo's review lock.
 func reviewNow(ctx context.Context, cfg config.Config, cwd, arg string, refresh, quiet bool) int {
+	lock, err := exclusive(ctx, cfg, cwd)
+	if err != nil {
+		return fail(err)
+	}
+	defer lock.Close()
+	return reviewHeld(ctx, cfg, cwd, arg, refresh, quiet)
+}
+
+// exclusive takes the review lock of cwd's repo, so one review at a time uses the repo's mirror.
+func exclusive(ctx context.Context, cfg config.Config, cwd string) (io.Closer, error) {
+	repo, err := checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
+	if err != nil {
+		return nil, err
+	}
+	return store.Store{Home: cfg.Home}.LockRepo(repo, func() {
+		slog.InfoContext(ctx, "waiting for repo", "repo", repo.String())
+		fmt.Fprintln(os.Stderr, "vouch: waiting for another review of", repo)
+	})
+}
+
+// reviewHeld runs a review; the caller holds the repo's review lock.
+func reviewHeld(ctx context.Context, cfg config.Config, cwd, arg string, refresh, quiet bool) int {
 	if err := preflight(ctx, cfg, "git", "gh", cfg.Reviewer, cfg.GitNexusBin); err != nil {
 		return fail(err)
 	}
@@ -173,18 +197,27 @@ func childArgs(reviewer, model string, refresh bool) []string {
 // lockFD is the inherited flocked lock file; it stays open here and is hidden from grandchildren.
 const lockFD = 3
 
-// detached runs the review a background launch locked key for. It does nothing when HEAD has moved off
-// that key, and prints no review body because its output is the key's log.
+// detached runs the review a background launch locked key for, once it holds the repo's review lock.
+// It does nothing when HEAD has moved off that key by then, and prints no review body because its
+// output is the key's log.
 func detached(ctx context.Context, cfg config.Config, cwd, key string, refresh bool) int {
 	syscall.CloseOnExec(lockFD)
-	ctx = logx.With(ctx, "detached", true, "lock_key", key)
+	ctx = logx.With(ctx, "detached", true, "key", key)
+	st := store.Store{Home: cfg.Home}
+	lock, err := exclusive(ctx, cfg, cwd)
+	if err != nil {
+		code := fail(err)
+		record(ctx, st, key, code)
+		return code
+	}
+	defer lock.Close()
 	_, snap, err := checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
 	if err == nil && snap.Key() != key {
 		slog.InfoContext(ctx, "head moved", "head_key", snap.Key())
 		return 0
 	}
-	code := reviewNow(ctx, cfg, cwd, "", refresh, true)
-	record(ctx, store.Store{Home: cfg.Home}, key, code)
+	code := reviewHeld(ctx, cfg, cwd, "", refresh, true)
+	record(ctx, st, key, code)
 	return code
 }
 
