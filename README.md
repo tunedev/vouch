@@ -18,11 +18,13 @@ A tool outside `PATH` is set in `~/.vouch/config.toml` (for example `gitnexus_bi
 ## Opt a repo in
 
 Write its review rules to `~/.vouch/repos/<host>/<owner>/<repo>/rules.md`.
+A repo without `rules.md` is never gated and never reviewed in the background.
 
 ## Commands
 
 ```
 vouch review [target]   review and archive; target: PR number or URL, branch, base...head, local
+vouch review --background   review HEAD in a detached process; returns at once
 vouch post <id>         publish an archived review to its PR
 vouch gate              exit 0 if the code at HEAD has a review that passes
 vouch list              archived reviews for this repo
@@ -42,6 +44,9 @@ does not.
 ~/.vouch/repos/<host>/<owner>/<repo>/rules.md
 ~/.vouch/repos/<host>/<owner>/<repo>/reviews/<id>/   review.md, review.json, prompt.md, meta.json
 ~/.vouch/logs/vouch.jsonl                            structured logs, one JSON object per line
+~/.vouch/running/<key>.lock                          a background review in progress (pid, start)
+~/.vouch/failed/<key>                                a failed background review; holds its log path
+~/.vouch/logs/<key>.log                              raw output of a background review
 ```
 
 Everything one review did, and every warning:

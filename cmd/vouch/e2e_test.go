@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var bin string
@@ -363,8 +365,8 @@ func TestPost422MovesEveryFindingToBody(t *testing.T) {
 
 func TestGateDecisions(t *testing.T) {
 	w := newWorld(t)
-	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "rules.md") {
-		t.Fatalf("no rules: %d %s", code, errOut)
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("a repo without rules is not gated: %d %s", code, errOut)
 	}
 	w.writeRules()
 	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "run vouch review") {
@@ -523,4 +525,95 @@ func TestReviewPRWhoseHeadIsNotLocal(t *testing.T) {
 	if !w.logHas(func(l map[string]any) bool { return l["msg"] == "cache key unavailable" }) {
 		t.Fatal("an uncomputable local key must be logged as a cache miss")
 	}
+}
+
+func (w *world) exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func (w *world) lockPath() string { return filepath.Join(w.home, "running", w.key()+".lock") }
+
+func (w *world) waitFor(what string, cond func() bool) {
+	w.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	w.t.Fatalf("timed out waiting for %s", what)
+}
+
+func (w *world) writeLock(pid int, started time.Time) {
+	os.MkdirAll(filepath.Join(w.home, "running"), 0o755)
+	os.WriteFile(w.lockPath(), []byte(fmt.Sprintf("%d %s\n", pid, started.Format(time.RFC3339))), 0o644)
+}
+
+func TestBackgroundReviewRunsDetached(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	_, errOut, code := w.vouch("", "review", "--background")
+	if code != 0 || !strings.Contains(errOut, "started") {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	w.waitFor("detached review", func() bool { return len(w.reviewDirs()) == 1 && !w.exists(w.lockPath()) })
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("gate after background review: %d %s", code, errOut)
+	}
+	if _, errOut, _ := w.vouch("", "review", "--background"); !strings.Contains(errOut, "reviewed") {
+		t.Fatalf("second launch must see the review: %s", errOut)
+	}
+	if !w.logHas(func(l map[string]any) bool {
+		return l["detached"] == true && l["msg"] == "step done" && l["step"] == "save" && l["key"] == w.key()
+	}) {
+		t.Fatal("the detached run must log under its key")
+	}
+}
+
+func TestBackgroundNotOptedInDoesNothing(t *testing.T) {
+	w := newWorld(t)
+	_, errOut, code := w.vouch("", "review", "--background")
+	if code != 0 || !strings.Contains(errOut, "not opted in") || w.exists(w.lockPath()) {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+}
+
+func TestBackgroundFailureIsReportedByGate(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.setCodexOutput(`not json`)
+	w.vouch("", "review", "--background")
+	failed := filepath.Join(w.home, "failed", w.key())
+	w.waitFor("failure marker", func() bool { return w.exists(failed) && !w.exists(w.lockPath()) })
+	log := filepath.Join(w.home, "logs", w.key()+".log")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "failed, see "+log) {
+		t.Fatalf("gate: %d %s", code, errOut)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "schema validation") {
+		t.Fatalf("log must hold the failure:\n%s", b)
+	}
+}
+
+func TestGateReportsRunningReview(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.writeLock(os.Getpid(), time.Now().Add(-3*time.Minute))
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "running for 3m") {
+		t.Fatalf("gate: %d %s", code, errOut)
+	}
+	if _, errOut, _ := w.vouch("", "review", "--background"); !strings.Contains(errOut, "running") {
+		t.Fatalf("launch while running: %s", errOut)
+	}
+}
+
+func TestStaleLockIsReplaced(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	dead := exec.Command("true")
+	dead.Run()
+	w.writeLock(dead.Process.Pid, time.Now().Add(-time.Hour))
+	if _, errOut, _ := w.vouch("", "review", "--background"); !strings.Contains(errOut, "started") {
+		t.Fatalf("stale lock must be replaced: %s", errOut)
+	}
+	w.waitFor("review after stale lock", func() bool { return len(w.reviewDirs()) == 1 && !w.exists(w.lockPath()) })
 }

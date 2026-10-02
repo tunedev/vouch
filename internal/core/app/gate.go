@@ -3,54 +3,84 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/tunedev/vouch/internal/core/review"
 )
 
+// Decision is the gate's answer; Rule names the row of the gate table that decided it.
 type Decision struct {
 	Allow  bool
+	Rule   string
 	Reason string
 }
 
 type GateSteps struct {
 	Snapshot func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error)
-	Rules    func(repo review.RepoID) (string, error)
+	OptedIn  func(repo review.RepoID) bool
 	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
+	Running  func(key string) (time.Time, bool)
+	Failed   func(key string) (string, bool)
+	Now      func() time.Time
 	Min      review.Severity
 	Enabled  bool
 }
 
-// Gate allows a push only when the code at HEAD has an archived review with nothing at or above Min.
-// Outside a git repo with an origin there is nothing to gate.
+// Gate allows a push only when the code at HEAD has an archived review that passes.
+// Directories outside a git repo with an origin, and repos without rules, are not gated.
 func Gate(ctx context.Context, s GateSteps, dir string) Decision {
+	d := decide(ctx, s, dir)
+	slog.InfoContext(ctx, "gate", "rule", d.Rule, "allow", d.Allow)
+	return d
+}
+
+func decide(ctx context.Context, s GateSteps, dir string) Decision {
 	if !s.Enabled {
-		return Decision{Allow: true}
+		return Decision{Allow: true, Rule: "disabled"}
 	}
 	repo, snap, err := s.Snapshot(ctx, dir)
 	if err != nil {
-		return Decision{Allow: true}
+		slog.InfoContext(ctx, "gate: no snapshot", "error", err.Error())
+		return Decision{Allow: true, Rule: "no repo"}
 	}
-	if _, err := s.Rules(repo); err != nil {
-		return Decision{Reason: "vouch: " + err.Error()}
+	if !s.OptedIn(repo) {
+		return Decision{Allow: true, Rule: "not opted in"}
 	}
-	rv, ok, err := s.ForKey(repo, snap.Key())
+	key := snap.Key()
+	rv, ok, err := s.ForKey(repo, key)
 	if err != nil {
-		return Decision{Reason: "vouch: " + err.Error()}
+		return Decision{Rule: "error", Reason: "vouch: " + err.Error()}
 	}
-	if !ok {
-		return Decision{Reason: fmt.Sprintf("vouch: no review for %s: run vouch review in the background (it can take many minutes) "+
-			"or ask the user to run it, check the findings with the user, then retry", snap.Key())}
+	if ok {
+		return judge(rv, s.Min)
 	}
-	blocking := rv.Result.AtOrAbove(s.Min)
-	if len(blocking) == 0 {
-		return Decision{Allow: true}
+	if started, ok := s.Running(key); ok {
+		return Decision{Rule: "running", Reason: fmt.Sprintf("vouch: review %s running for %s, retry when done",
+			key, s.Now().Sub(started).Round(time.Second))}
 	}
+	if log, ok := s.Failed(key); ok {
+		return Decision{Rule: "failed", Reason: fmt.Sprintf("vouch: review %s failed, see %s; run vouch review to retry", key, log)}
+	}
+	return Decision{Rule: "no review", Reason: fmt.Sprintf("vouch: no review for %s: run `vouch review --background`, "+
+		"or ask the user to run vouch review; it can take many minutes. Check the findings with the user, then retry", key)}
+}
+
+func judge(rv review.Review, min review.Severity) Decision {
+	if blocking := rv.Result.AtOrAbove(min); len(blocking) > 0 {
+		return Decision{Rule: "blocking", Reason: listFindings(
+			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), min), blocking) +
+			"Fix them, commit, run vouch review, then retry."}
+	}
+	return Decision{Allow: true, Rule: "clean"}
+}
+
+func listFindings(head string, fs []review.Finding) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), s.Min)
-	for _, f := range blocking {
+	b.WriteString(head)
+	for _, f := range fs {
 		fmt.Fprintf(&b, "- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
 	}
-	b.WriteString("Fix them, commit, run vouch review, then retry.")
-	return Decision{Reason: b.String()}
+	return b.String()
 }
