@@ -103,14 +103,17 @@ detaches.
 `vouch review --background`:
 
 1. computes the key; exits 0 if the repo is not opted in or a review for the key exists;
-2. takes `~/.vouch/running/<key>.lock` (PID and start time) with an exclusive create;
-   if the lock exists and its PID is alive, exits 0;
+2. takes an exclusive `flock` on `~/.vouch/running/<key>.lock` (the file holds PID and
+   start time); if another process holds it, exits 0;
 3. re-executes itself detached (new session, stdin closed, output to
-   `~/.vouch/logs/<key>.log`) and returns;
-4. the detached run reviews, archives, and removes the lock. On failure it writes
-   `~/.vouch/failed/<key>` holding the log path, then removes the lock.
+   `~/.vouch/logs/<key>.log`), passing it the locked file and any `--reviewer`,
+   `--model`, `--refresh`, and returns;
+4. the detached run holds the lock until it exits, however it exits. If HEAD's key no
+   longer matches the locked key it exits 0 without reviewing. Otherwise it reviews and
+   archives; on failure it writes `~/.vouch/failed/<key>` holding the log path. It never
+   prints the review body, since its output is a log.
 
-A lock whose PID is dead is stale and is replaced.
+Lock files are never deleted; "running" means the flock is held.
 
 ## 3. Ack
 
@@ -137,7 +140,7 @@ Evaluated in order:
 | Review for the key: findings at or above `gate_severity` | refuse: list them, fix and commit |
 | Review for the key: other findings, no ack | refuse: list them, `show these to the user, then they run: vouch ack` |
 | Review for the key: no findings, or acked | allow |
-| No review; lock for the key held by a live PID | refuse: `review <key> running for <dur>, retry when done` |
+| No review; lock for the key held | refuse: `review <key> running for <dur>, retry when done` |
 | No review; `failed/<key>` exists | refuse: `review <key> failed, see <log>` |
 | No review | refuse: `no review: run vouch review` |
 
@@ -190,7 +193,7 @@ composition root installs it with `slog.SetDefault`; code logs with
 | `run.Cmd` | WARN | non-zero exit or timeout: the above plus the stderr tail (2 KB) |
 | gate | INFO | the gate table row that decided, `allow` |
 | hook | INFO | `event`, matched command kind (`push`, `pr_create`, `commit`, `ack`), `dir`, decision |
-| background | INFO | lock taken, lock held by live PID, stale lock replaced, detached PID |
+| background | INFO | outcome (started, running, reviewed, not opted in), detached PID, head moved |
 
 Human output on stdout and stderr is unchanged; logs never go to the terminal.
 Prompts, diffs and review bodies are not logged (they are archived already). Secrets
@@ -216,7 +219,7 @@ commands, the commit-review-ack-push flow, where the archive and logs live, and 
 | Failure | Behaviour |
 |---|---|
 | Background review fails | `failed/<key>` plus log; gate refuses with the log path |
-| Stale lock (dead PID) | replaced on the next launch |
+| Detached run dies | the kernel releases its flock; the next launch proceeds |
 | Global `core.hooksPath` already set elsewhere | install refuses, names the current value |
 | Hook stdin not valid JSON | `vouch hook` allows (exit 0), as today |
 
