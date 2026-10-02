@@ -234,7 +234,7 @@ func spawn(ctx context.Context, st store.Store, lock *os.File, dir, key string, 
 	}
 	defer f.Close()
 	c := exec.Command(exe, append([]string{"review", "--lock-key", key}, childArgs...)...)
-	c.Dir, c.Stdout, c.Stderr = dir, f, f
+	c.Dir, c.Env, c.Stdout, c.Stderr = dir, runner.Env(), f, f
 	c.ExtraFiles = []*os.File{lock}
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := c.Start(); err != nil {

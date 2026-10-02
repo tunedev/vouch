@@ -8,21 +8,23 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
 
 var ErrTimeout = errors.New("timed out")
 
-// Cmd runs name in dir and returns stdout. Errors carry the command line and stderr.
+// Cmd runs name in dir, with Env, and returns stdout. Errors carry the command line and stderr.
 // After the timeout it waits at most 5s more for children still holding the output pipes.
 // Every run is logged: DEBUG on success, WARN with the stderr tail on failure.
 func Cmd(ctx context.Context, timeout time.Duration, dir string, stdin io.Reader, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
-	c.Dir = dir
+	c.Dir, c.Env = dir, Env()
 	c.WaitDelay = 5 * time.Second
 	c.Stdin = stdin
 	var stderr bytes.Buffer
@@ -44,6 +46,23 @@ func Cmd(ctx context.Context, timeout time.Duration, dir string, stdin io.Reader
 	}
 	slog.DebugContext(ctx, "exec", attrs...)
 	return out, nil
+}
+
+// repoLocal is what `git rev-parse --local-env-vars` prints: the variables that pin git to one repository.
+var repoLocal = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+	"GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+	"GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+	"GIT_COMMON_DIR",
+}
+
+// Env is this process's environment without git's repo-local variables, so a child acts on the
+// directory it runs in even when vouch runs from inside a git hook.
+func Env() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(repoLocal, name)
+	})
 }
 
 // tail keeps the last 2 KB of s, where a failing command's reason usually is.
