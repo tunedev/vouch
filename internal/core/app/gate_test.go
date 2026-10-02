@@ -49,3 +49,22 @@ func TestGateAllowsRepoNotOptedIn(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestGateNeedsAckForNonBlockingFindings(t *testing.T) {
+	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
+		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}}
+	d := Gate(context.Background(), gateWith(rv, true), "")
+	for _, want := range []string{"meh", "Only the user can acknowledge", "! vouch ack"} {
+		if d.Allow || d.Rule != "unacked" || !strings.Contains(d.Reason, want) {
+			t.Errorf("unacked: missing %q: %+v", want, d)
+		}
+	}
+	rv.AckedAt = time.Now()
+	if d := Gate(context.Background(), gateWith(rv, true), ""); !d.Allow || d.Rule != "acked" {
+		t.Fatalf("acked: %+v", d)
+	}
+	rv.Result.Findings[0].Severity = review.Blocker
+	if d := Gate(context.Background(), gateWith(rv, true), ""); d.Allow {
+		t.Fatal("an ack must not clear a blocker")
+	}
+}

@@ -1,0 +1,46 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/tunedev/vouch/internal/core/review"
+)
+
+type AckSteps struct {
+	Snapshot func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error)
+	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
+	Load     func(id string) (review.Review, error)
+	Ack      func(id string, at time.Time) error
+	Now      func() time.Time
+}
+
+// Ack records that a person has seen the findings of review id, or of the review for dir's HEAD when id is empty.
+func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
+	rv, err := ackTarget(ctx, s, dir, id)
+	if err != nil {
+		return rv, err
+	}
+	if err := s.Ack(rv.Meta.ID, s.Now()); err != nil {
+		return rv, err
+	}
+	slog.InfoContext(ctx, "ack", "review_id", rv.Meta.ID, "key", rv.Meta.Key, "findings", len(rv.Result.Findings))
+	return rv, nil
+}
+
+func ackTarget(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
+	if id != "" {
+		return s.Load(id)
+	}
+	repo, snap, err := s.Snapshot(ctx, dir)
+	if err != nil {
+		return review.Review{}, err
+	}
+	rv, ok, err := s.ForKey(repo, snap.Key())
+	if err == nil && !ok {
+		err = fmt.Errorf("no review for %s: run vouch review first", snap.Key())
+	}
+	return rv, err
+}

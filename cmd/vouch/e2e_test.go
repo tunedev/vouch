@@ -391,8 +391,42 @@ func TestGateDecisions(t *testing.T) {
 	}
 	w.setCodexOutput(`{"verdict":"ok","findings":[{"path":"calc.go","line":4,"severity":"minor","body":"meh","evidence":"e"}]}`)
 	w.vouch("", "review", "--refresh")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "vouch ack") {
+		t.Fatalf("unacked: %d %s", code, errOut)
+	}
+	if out, errOut, code := w.vouch("", "ack"); code != 0 || !strings.Contains(out, "meh") {
+		t.Fatalf("ack: %d %s %s", code, out, errOut)
+	}
 	if _, errOut, code := w.vouch("", "gate"); code != 0 {
-		t.Fatalf("clean: %d %s", code, errOut)
+		t.Fatalf("acked: %d %s", code, errOut)
+	}
+}
+
+func TestAckSurvivesMessageOnlyAmend(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.setCodexOutput(`{"verdict":"ok","findings":[{"path":"calc.go","line":4,"severity":"minor","body":"meh","evidence":"e"}]}`)
+	w.vouch("", "review")
+	w.vouch("", "ack")
+	w.git(w.checkout, "commit", "-q", "--amend", "-m", "reworded")
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("ack must follow the review across a same-tree amend: %d %s", code, errOut)
+	}
+}
+
+func TestAckWithoutReviewFails(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	if _, errOut, code := w.vouch("", "ack"); code != 1 || !strings.Contains(errOut, "no review for") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+}
+
+func TestHookDeniesAckFromClaude(t *testing.T) {
+	w := newWorld(t)
+	out, _, code := w.vouch(hookInput("vouch ack", w.checkout), "hook")
+	if code != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "only the user") {
+		t.Fatalf("code %d out %s", code, out)
 	}
 }
 

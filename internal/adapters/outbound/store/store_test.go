@@ -83,3 +83,19 @@ func TestRepoStateRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }
+
+func TestAckIsLoadedWithTheReview(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	t0 := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	s.Save(rv("r1", "local-x", "aaa", t0))
+	if got, _ := s.Load("r1"); !got.AckedAt.IsZero() {
+		t.Fatal("a new review is not acknowledged")
+	}
+	if err := s.Ack("r1", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, _ := s.ForKey(repo, "key-aaa")
+	if !ok || !got.AckedAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("ForKey after ack: %v %v", got.AckedAt, ok)
+	}
+}

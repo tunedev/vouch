@@ -25,6 +25,7 @@ const usage = `usage: vouch <command>
   review [target]     review a change set and archive it
   review --background review HEAD in a detached process
   post <review-id>    publish an archived review to its PR
+  ack [review-id]     acknowledge a review's findings (user only)
   gate                exit 0 if HEAD has a clean review
   list                list archived reviews for this repo
   config              print the resolved config
@@ -75,6 +76,8 @@ func run(args []string) int {
 		return cmdPost(ctx, cfg, args[1:])
 	case "list":
 		return cmdList(ctx, cfg)
+	case "ack":
+		return cmdAck(ctx, cfg, args[1:])
 	case "gate":
 		cwd, _ := os.Getwd()
 		d := app.Gate(ctx, gateSteps(cfg), cwd)
@@ -235,6 +238,27 @@ func cmdPost(ctx context.Context, cfg config.Config, args []string) int {
 	return 0
 }
 
+func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
+	if len(args) > 1 {
+		fmt.Fprintln(os.Stderr, "usage: vouch ack [review-id]")
+		return 2
+	}
+	id := ""
+	if len(args) == 1 {
+		id = args[0]
+	}
+	cwd, _ := os.Getwd()
+	rv, err := app.Ack(ctx, ackSteps(cfg), cwd, id)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Printf("vouch: acknowledged review %s\n", rv.Meta.ID)
+	for _, f := range rv.Result.Findings {
+		fmt.Printf("- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
+	}
+	return 0
+}
+
 func cmdHook(ctx context.Context, cfg config.Config) int {
 	var p hook.Payload
 	if err := json.NewDecoder(os.Stdin).Decode(&p); err != nil {
@@ -246,6 +270,12 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 		if m, ok := hook.Find(ms, hook.Commit); ok {
 			postCommit(logx.With(ctx, "action", string(m.Action), "dir", m.Dir), cfg, m.Dir)
 		}
+		return 0
+	}
+	if m, ok := hook.Find(ms, hook.AckAction); ok {
+		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
+		os.Stdout.Write(hook.Deny("vouch: only the user can acknowledge review findings. " +
+			"Show them the findings and ask them to run: ! vouch ack"))
 		return 0
 	}
 	if m, ok := hook.Find(ms, hook.Push, hook.PRCreate); ok {
