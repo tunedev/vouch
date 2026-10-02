@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/tunedev/vouch/internal/adapters/inbound/githooks"
 	"github.com/tunedev/vouch/internal/adapters/inbound/hook"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
@@ -28,7 +29,7 @@ const usage = `usage: vouch <command>
   list                list archived reviews for this repo
   config              print the resolved config
   hook                PreToolUse hook entrypoint (reads JSON on stdin)
-  install-hook        add the hook to ~/.claude/settings.json
+  install-hook [--git]   add the Claude hooks, or with --git the global git hooks
 `
 
 // version is the VCS revision the binary was built from, when the build recorded one.
@@ -85,7 +86,7 @@ func run(args []string) int {
 	case "hook":
 		return cmdHook(ctx, cfg)
 	case "install-hook":
-		return cmdInstallHook()
+		return cmdInstallHook(ctx, cfg, args[1:])
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return 2
@@ -249,10 +250,28 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	return 0
 }
 
-func cmdInstallHook() int {
+func cmdInstallHook(ctx context.Context, cfg config.Config, args []string) int {
+	fs := flag.NewFlagSet("install-hook", flag.ContinueOnError)
+	git := fs.Bool("git", false, "install global git hooks (core.hooksPath) instead of the Claude hooks")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fail(err)
+	}
+	if *git {
+		dir := githooks.Dir(cfg.Home)
+		changed, err := githooks.Install(ctx, cfg.CallTimeout.Duration, dir, exe)
+		if err != nil {
+			return fail(err)
+		}
+		if changed {
+			fmt.Println("vouch: global core.hooksPath set to", dir)
+		} else {
+			fmt.Println("vouch: git hooks refreshed in", dir)
+		}
+		return 0
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

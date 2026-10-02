@@ -12,6 +12,16 @@ make install          # builds ~/.local/bin/vouch
 vouch install-hook    # Claude Code hook in ~/.claude/settings.json
 ```
 
+To review on every commit and gate pushes from any terminal:
+
+```
+vouch install-hook --git   # sets the global core.hooksPath to ~/.vouch/githooks
+```
+
+`post-commit` starts a background review; `pre-push` runs the gate. Every hook then
+runs the repo's own `.git/hooks/<name>`, so existing per-repo hooks keep working.
+Repos that set their own `core.hooksPath` (husky, lefthook) are not reached.
+
 Requires `git`, `gh` (logged in), `gitnexus`, and `codex` (logged in) or `claude`.
 A tool outside `PATH` is set in `~/.vouch/config.toml` (for example `gitnexus_bin`).
 

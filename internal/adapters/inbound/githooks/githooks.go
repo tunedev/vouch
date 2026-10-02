@@ -1,0 +1,71 @@
+// Package githooks installs a global git hooks directory that runs vouch on commit and push,
+// and hands every hook on to the repo's own .git/hooks.
+package githooks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tunedev/vouch/internal/run"
+)
+
+const marker = "# vouch-managed"
+
+var names = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+	"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
+	"pre-push", "reference-transaction", "post-rewrite", "post-index-change", "sendemail-validate",
+	"push-to-checkout", "pre-auto-gc",
+}
+
+// passthrough runs the repo's own hook of the same name, with the same arguments and stdin.
+const passthrough = `h="$(git rev-parse --git-common-dir)/hooks/$(basename "$0")"
+[ -x "$h" ] && exec "$h" "$@"
+exit 0
+`
+
+func Dir(home string) string { return filepath.Join(home, "githooks") }
+
+func script(name, vouch string) string {
+	s := "#!/bin/sh\n" + marker + "\n"
+	switch name {
+	case "post-commit":
+		s += "'" + vouch + "' review --background >/dev/null 2>&1\n"
+	case "pre-push":
+		s += "'" + vouch + "' gate </dev/null || exit 1\n"
+	}
+	return s + passthrough
+}
+
+// Install writes the hooks into dir and points the global core.hooksPath at it.
+// It refuses when core.hooksPath is already set to another directory, and reports whether the config changed.
+func Install(ctx context.Context, timeout time.Duration, dir, vouch string) (bool, error) {
+	out, _ := run.Cmd(ctx, timeout, "", nil, "git", "config", "--global", "--get", "core.hooksPath")
+	cur := strings.TrimSpace(string(out))
+	if cur != "" && cur != dir {
+		return false, fmt.Errorf("global core.hooksPath is already %s: unset it or move those hooks into a repo first", cur)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(script(n, vouch)), 0o755); err != nil {
+			return false, err
+		}
+	}
+	if cur == dir {
+		return false, nil
+	}
+	_, err := run.Cmd(ctx, timeout, "", nil, "git", "config", "--global", "core.hooksPath", dir)
+	return err == nil, err
+}
+
+// Covers reports whether repoDir's effective core.hooksPath is dir, so vouch's git hooks run there.
+func Covers(ctx context.Context, timeout time.Duration, repoDir, dir string) bool {
+	out, err := run.Cmd(ctx, timeout, repoDir, nil, "git", "config", "core.hooksPath")
+	return err == nil && strings.TrimSpace(string(out)) == dir
+}

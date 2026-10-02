@@ -46,6 +46,7 @@ func newWorld(t *testing.T) *world {
 	w.env = append(os.Environ(),
 		"PATH="+fakebin+":"+os.Getenv("PATH"),
 		"VOUCH_HOME="+w.home, "HOME="+root, "FAKE_LOGS="+w.logs,
+		"GIT_CONFIG_GLOBAL="+filepath.Join(root, ".gitconfig"), "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 
 	seed := filepath.Join(root, "seed")
@@ -61,15 +62,20 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-func (w *world) git(dir string, args ...string) string {
-	w.t.Helper()
+func (w *world) gitErr(dir string, args ...string) (string, error) {
 	c := exec.Command("git", args...)
 	c.Dir, c.Env = dir, w.env
 	out, err := c.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (w *world) git(dir string, args ...string) string {
+	w.t.Helper()
+	out, err := w.gitErr(dir, args...)
 	if err != nil {
 		w.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
-	return strings.TrimSpace(string(out))
+	return out
 }
 
 func (w *world) commit(msg string) string {
@@ -682,4 +688,47 @@ func TestOrphanedGrandchildDoesNotHoldTheLock(t *testing.T) {
 		}
 	})
 	w.waitFor("lock released after the detached review exits", func() bool { return !w.lockHeld() })
+}
+
+func TestGitHooksReviewOnCommitAndGatePush(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	if got := w.git(w.checkout, "config", "core.hooksPath"); got != filepath.Join(w.home, "githooks") {
+		t.Fatalf("core.hooksPath = %q", got)
+	}
+	os.WriteFile(filepath.Join(w.checkout, ".git", "hooks", "pre-commit"),
+		[]byte("#!/bin/sh\ntouch \"$FAKE_LOGS/repo-pre-commit\"\n"), 0o755)
+
+	w.commit("before opt-in")
+	if !w.exists(filepath.Join(w.logs, "repo-pre-commit")) {
+		t.Fatal("the repo's own pre-commit hook must still run")
+	}
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "feat"); err != nil {
+		t.Fatalf("a repo that has not opted in must push untouched: %v\n%s", err, out)
+	}
+
+	w.writeRules()
+	f := filepath.Join(w.checkout, "calc.go")
+	b, _ := os.ReadFile(f)
+	os.WriteFile(f, append(b, []byte("// unhooked\n")...), 0o644)
+	w.git(w.checkout, "-c", "core.hooksPath=/nonexistent", "commit", "-qam", "unhooked")
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "feat"); err == nil || !strings.Contains(out, "no review for") {
+		t.Fatalf("pre-push must refuse an unreviewed head: %v\n%s", err, out)
+	}
+
+	w.commit("after opt-in")
+	w.waitFor("post-commit review", func() bool { return len(w.reviewDirs()) == 1 && !w.lockHeld() })
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "feat"); err != nil {
+		t.Fatalf("a reviewed head must push: %v\n%s", err, out)
+	}
+}
+
+func TestGitHooksInstallRefusesForeignHooksPath(t *testing.T) {
+	w := newWorld(t)
+	w.git("", "config", "--global", "core.hooksPath", "/elsewhere")
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code == 0 || !strings.Contains(errOut, "/elsewhere") {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
 }
