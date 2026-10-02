@@ -177,44 +177,54 @@ func optedIn(st store.Store) func(review.RepoID) bool {
 	}
 }
 
-func backgroundSteps(cfg config.Config) app.BackgroundSteps {
+// backgroundSteps starts detached reviews that run with childArgs in addition to --lock-key.
+func backgroundSteps(cfg config.Config, childArgs []string) app.BackgroundSteps {
 	st := store.Store{Home: cfg.Home}
 	return app.BackgroundSteps{
 		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
 		OptedIn:  optedIn(st),
 		Cached:   st.ForKey,
-		Lock:     func(key string) (bool, error) { return st.Lock(key, os.Getpid(), time.Now()) },
-		Unlock:   st.Unlock,
-		Spawn:    spawn(st),
+		Start:    start(st, childArgs),
 	}
 }
 
-// spawn re-executes vouch as `review --lock-key <key>` in its own session, writing to the key's log,
-// and hands the lock to the new process.
-func spawn(st store.Store) func(ctx context.Context, dir, key string) error {
-	return func(ctx context.Context, dir, key string) error {
-		exe, err := os.Executable()
+// start locks key and re-executes vouch as `review --lock-key <key>` in its own session, writing to the
+// key's log. The child inherits the locked file, so the key stays locked until the child exits.
+func start(st store.Store, childArgs []string) func(ctx context.Context, dir, key string) (bool, error) {
+	return func(ctx context.Context, dir, key string) (bool, error) {
+		lock, ok, err := st.Lock(key, time.Now())
+		if err != nil || !ok {
+			return false, err
+		}
+		defer lock.Close()
+		pid, err := spawn(ctx, st, lock, dir, key, childArgs)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if err := os.MkdirAll(filepath.Dir(st.LogPath(key)), 0o755); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(st.LogPath(key), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		c := exec.Command(exe, "review", "--lock-key", key)
-		c.Dir, c.Stdout, c.Stderr = dir, f, f
-		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if err := c.Start(); err != nil {
-			return err
-		}
-		slog.InfoContext(ctx, "background spawned", "child_pid", c.Process.Pid, "log", st.LogPath(key))
-		if err := st.SetLockPID(key, c.Process.Pid, time.Now()); err != nil {
-			return err
-		}
-		return c.Process.Release()
+		slog.InfoContext(ctx, "background spawned", "child_pid", pid, "log", st.LogPath(key))
+		return true, st.SetLockPID(lock, pid, time.Now())
 	}
+}
+
+func spawn(ctx context.Context, st store.Store, lock *os.File, dir, key string, childArgs []string) (int, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(filepath.Dir(st.LogPath(key)), 0o755); err != nil {
+		return 0, err
+	}
+	f, err := os.OpenFile(st.LogPath(key), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	c := exec.Command(exe, append([]string{"review", "--lock-key", key}, childArgs...)...)
+	c.Dir, c.Stdout, c.Stderr = dir, f, f
+	c.ExtraFiles = []*os.File{lock}
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := c.Start(); err != nil {
+		return 0, err
+	}
+	return c.Process.Pid, c.Process.Release()
 }

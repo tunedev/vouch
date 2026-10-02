@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -118,7 +117,7 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	}
 	cwd, _ := os.Getwd()
 	if *background {
-		out, err := app.StartBackground(ctx, backgroundSteps(cfg), cwd)
+		out, err := app.StartBackground(ctx, backgroundSteps(cfg, childArgs(*reviewerFlag, *model, *refresh)), cwd)
 		if err != nil {
 			return fail(err)
 		}
@@ -127,14 +126,12 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	}
 	if *lockKey != "" {
 		ctx = logx.With(ctx, "detached", true, "lock_key", *lockKey)
-		code := reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh)
-		release(ctx, store.Store{Home: cfg.Home}, *lockKey, code)
-		return code
+		return detached(ctx, cfg, cwd, *lockKey, *refresh)
 	}
-	return reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh)
+	return reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh, false)
 }
 
-func reviewNow(ctx context.Context, cfg config.Config, cwd, arg string, refresh bool) int {
+func reviewNow(ctx context.Context, cfg config.Config, cwd, arg string, refresh, quiet bool) int {
 	if err := preflight(ctx, cfg, "git", "gh", cfg.Reviewer, cfg.GitNexusBin); err != nil {
 		return fail(err)
 	}
@@ -147,22 +144,50 @@ func reviewNow(ctx context.Context, cfg config.Config, cwd, arg string, refresh 
 	} else {
 		fmt.Fprintf(os.Stderr, "vouch: review %s saved\n", rv.Meta.ID)
 	}
-	fmt.Print(rv.Markdown)
+	if !quiet {
+		fmt.Print(rv.Markdown)
+	}
 	return 0
 }
 
-// release ends a detached review: it records a failure for the gate to report, then frees the key.
-func release(ctx context.Context, st store.Store, key string, code int) {
-	var err error
-	if code == 0 {
-		err = st.ClearFailed(key)
-	} else {
+// childArgs are the review flags a background launch forwards to its detached child.
+func childArgs(reviewer, model string, refresh bool) []string {
+	var a []string
+	if reviewer != "" {
+		a = append(a, "--reviewer", reviewer)
+	}
+	if model != "" {
+		a = append(a, "--model", model)
+	}
+	if refresh {
+		a = append(a, "--refresh")
+	}
+	return a
+}
+
+// detached runs the review a background launch locked key for. It does nothing when HEAD has moved off
+// that key, and prints no review body because its output is the key's log.
+func detached(ctx context.Context, cfg config.Config, cwd, key string, refresh bool) int {
+	ctx = logx.With(ctx, "detached", true, "lock_key", key)
+	_, snap, err := checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
+	if err == nil && snap.Key() != key {
+		slog.InfoContext(ctx, "head moved", "head_key", snap.Key())
+		return 0
+	}
+	code := reviewNow(ctx, cfg, cwd, "", refresh, true)
+	record(ctx, store.Store{Home: cfg.Home}, key, code)
+	return code
+}
+
+// record leaves the outcome of a detached review for the gate: a failure marker, or none.
+func record(ctx context.Context, st store.Store, key string, code int) {
+	err := st.ClearFailed(key)
+	if code != 0 {
 		err = st.MarkFailed(key, st.LogPath(key))
 	}
-	err = errors.Join(err, st.Unlock(key))
 	slog.InfoContext(ctx, "background finished", "exit", code)
 	if err != nil {
-		slog.ErrorContext(ctx, "background release", "error", err.Error())
+		slog.ErrorContext(ctx, "background record", "error", err.Error())
 	}
 }
 

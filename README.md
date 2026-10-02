@@ -44,7 +44,7 @@ does not.
 ~/.vouch/repos/<host>/<owner>/<repo>/rules.md
 ~/.vouch/repos/<host>/<owner>/<repo>/reviews/<id>/   review.md, review.json, prompt.md, meta.json
 ~/.vouch/logs/vouch.jsonl                            structured logs, one JSON object per line
-~/.vouch/running/<key>.lock                          a background review in progress (pid, start)
+~/.vouch/running/<key>.lock                          flock held while a background review runs; holds pid and start
 ~/.vouch/failed/<key>                                a failed background review; holds its log path
 ~/.vouch/logs/<key>.log                              raw output of a background review
 ```

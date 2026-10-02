@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -549,6 +550,33 @@ func (w *world) writeLock(pid int, started time.Time) {
 	os.WriteFile(w.lockPath(), []byte(fmt.Sprintf("%d %s\n", pid, started.Format(time.RFC3339))), 0o644)
 }
 
+// holdLock holds the flock on the key's lock file from this process until the test ends.
+func (w *world) holdLock(started time.Time) {
+	w.writeLock(os.Getpid(), started)
+	f, err := os.Open(w.lockPath())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { f.Close() })
+}
+
+// lockHeld reports whether some process holds the flock on the key's lock file.
+func (w *world) lockHeld() bool {
+	f, err := os.Open(w.lockPath())
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		return false
+	}
+	return true
+}
+
 func TestBackgroundReviewRunsDetached(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()
@@ -556,7 +584,7 @@ func TestBackgroundReviewRunsDetached(t *testing.T) {
 	if code != 0 || !strings.Contains(errOut, "started") {
 		t.Fatalf("code %d: %s", code, errOut)
 	}
-	w.waitFor("detached review", func() bool { return len(w.reviewDirs()) == 1 && !w.exists(w.lockPath()) })
+	w.waitFor("detached review", func() bool { return len(w.reviewDirs()) == 1 && !w.lockHeld() })
 	if _, errOut, code := w.vouch("", "gate"); code != 0 {
 		t.Fatalf("gate after background review: %d %s", code, errOut)
 	}
@@ -573,7 +601,7 @@ func TestBackgroundReviewRunsDetached(t *testing.T) {
 func TestBackgroundNotOptedInDoesNothing(t *testing.T) {
 	w := newWorld(t)
 	_, errOut, code := w.vouch("", "review", "--background")
-	if code != 0 || !strings.Contains(errOut, "not opted in") || w.exists(w.lockPath()) {
+	if code != 0 || !strings.Contains(errOut, "not opted in") || w.lockHeld() {
 		t.Fatalf("code %d: %s", code, errOut)
 	}
 }
@@ -584,7 +612,7 @@ func TestBackgroundFailureIsReportedByGate(t *testing.T) {
 	w.setCodexOutput(`not json`)
 	w.vouch("", "review", "--background")
 	failed := filepath.Join(w.home, "failed", w.key())
-	w.waitFor("failure marker", func() bool { return w.exists(failed) && !w.exists(w.lockPath()) })
+	w.waitFor("failure marker", func() bool { return w.exists(failed) && !w.lockHeld() })
 	log := filepath.Join(w.home, "logs", w.key()+".log")
 	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "failed, see "+log) {
 		t.Fatalf("gate: %d %s", code, errOut)
@@ -597,7 +625,7 @@ func TestBackgroundFailureIsReportedByGate(t *testing.T) {
 func TestGateReportsRunningReview(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()
-	w.writeLock(os.Getpid(), time.Now().Add(-3*time.Minute))
+	w.holdLock(time.Now().Add(-3 * time.Minute))
 	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "running for 3m") {
 		t.Fatalf("gate: %d %s", code, errOut)
 	}
@@ -615,5 +643,29 @@ func TestStaleLockIsReplaced(t *testing.T) {
 	if _, errOut, _ := w.vouch("", "review", "--background"); !strings.Contains(errOut, "started") {
 		t.Fatalf("stale lock must be replaced: %s", errOut)
 	}
-	w.waitFor("review after stale lock", func() bool { return len(w.reviewDirs()) == 1 && !w.exists(w.lockPath()) })
+	w.waitFor("review after stale lock", func() bool { return len(w.reviewDirs()) == 1 && !w.lockHeld() })
+}
+
+func TestBackgroundForwardsFlagsAndKeepsReviewOutOfLog(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review", "--background", "--model", "fwd-model")
+	w.waitFor("detached review", func() bool { return len(w.reviewDirs()) == 1 && !w.lockHeld() })
+	if got := w.meta(w.reviewDirs()[0])["model"]; got != "fwd-model" {
+		t.Fatalf("model not forwarded: %v", got)
+	}
+	log, _ := os.ReadFile(filepath.Join(w.home, "logs", w.key()+".log"))
+	body, _ := os.ReadFile(filepath.Join(w.reviewDirs()[0], "review.md"))
+	if len(body) == 0 || strings.Contains(string(log), string(body)) {
+		t.Fatalf("review body leaked into the key log:\n%s", log)
+	}
+}
+
+func TestDetachedRunSkipsWhenHeadMoved(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	_, errOut, code := w.vouch("", "review", "--lock-key", "000000000000-000000000000")
+	if code != 0 || len(w.reviewDirs()) != 0 || w.exists(filepath.Join(w.home, "failed", "000000000000-000000000000")) {
+		t.Fatalf("code %d reviews %d: %s", code, len(w.reviewDirs()), errOut)
+	}
 }
