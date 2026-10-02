@@ -17,6 +17,7 @@ import (
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/config"
 	"github.com/tunedev/vouch/internal/core/app"
+	"github.com/tunedev/vouch/internal/core/review"
 	"github.com/tunedev/vouch/internal/logx"
 )
 
@@ -255,6 +256,9 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 	fmt.Printf("vouch: acknowledged review %s\n", rv.Meta.ID)
 	for _, f := range rv.Result.Findings {
 		fmt.Printf("- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
+	}
+	if min, _ := review.ParseSeverity(cfg.GateSeverity); len(rv.Result.AtOrAbove(min)) > 0 {
+		fmt.Printf("vouch: findings at %s or above still need fixing before the push will pass\n", min)
 	}
 	return 0
 }
