@@ -81,13 +81,7 @@ func run(args []string) int {
 	case "ack":
 		return cmdAck(ctx, cfg, args[1:])
 	case "gate":
-		cwd, _ := os.Getwd()
-		d := app.Gate(ctx, gateSteps(cfg), cwd)
-		if d.Allow {
-			return 0
-		}
-		fmt.Fprintln(os.Stderr, d.Reason)
-		return 2
+		return cmdGate(ctx, cfg, args[1:])
 	case "hook":
 		return cmdHook(ctx, cfg)
 	case "install-hook":
@@ -233,6 +227,26 @@ func record(ctx context.Context, st store.Store, key string, code int) {
 	}
 }
 
+// cmdGate gates HEAD, or with --pre-push the local shas named on stdin in git's pre-push format.
+func cmdGate(ctx context.Context, cfg config.Config, args []string) int {
+	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
+	prePush := fs.Bool("pre-push", false, "gate the refs a git pre-push hook reads on stdin")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	revs := []string{"HEAD"}
+	if *prePush {
+		revs = githooks.PushedRevs(os.Stdin)
+	}
+	cwd, _ := os.Getwd()
+	d := app.Gate(ctx, gateSteps(cfg), cwd, revs)
+	if d.Allow {
+		return 0
+	}
+	fmt.Fprintln(os.Stderr, d.Reason)
+	return 2
+}
+
 func cmdList(ctx context.Context, cfg config.Config) int {
 	cwd, _ := os.Getwd()
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
@@ -317,7 +331,7 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	}
 	if m, ok := hook.Find(ms, hook.Push, hook.PRCreate); ok {
 		ctx = logx.With(ctx, "action", string(m.Action), "dir", m.Dir)
-		if d := app.Gate(ctx, gateSteps(cfg), m.Dir); !d.Allow {
+		if d := app.Gate(ctx, gateSteps(cfg), m.Dir, []string{"HEAD"}); !d.Allow {
 			os.Stdout.Write(hook.Deny(d.Reason))
 		}
 	}

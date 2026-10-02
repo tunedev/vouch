@@ -3,8 +3,10 @@
 package githooks
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,15 +33,39 @@ exit 0
 
 func Dir(home string) string { return filepath.Join(home, "githooks") }
 
+// prePush hands its buffered stdin, the refs being pushed, to vouch's gate and then to the repo's own hook.
+const prePush = `in="$(cat)"
+feed() { [ -z "$in" ] || printf '%s\n' "$in"; }
+feed | '%VOUCH%' gate --pre-push || exit 1
+h="$(git rev-parse --git-common-dir)/hooks/$(basename "$0")"
+[ -x "$h" ] || exit 0
+feed | "$h" "$@"
+`
+
 func script(name, vouch string) string {
 	s := "#!/bin/sh\n" + marker + "\n"
 	switch name {
 	case "post-commit":
 		s += "'" + vouch + "' review --background >/dev/null 2>&1\n"
 	case "pre-push":
-		s += "'" + vouch + "' gate </dev/null || exit 1\n"
+		return s + strings.ReplaceAll(prePush, "%VOUCH%", vouch)
 	}
 	return s + passthrough
+}
+
+// PushedRevs reads pre-push stdin lines "<local ref> <local sha> <remote ref> <remote sha>" and returns the
+// local shas to gate, skipping deletions and tags.
+func PushedRevs(r io.Reader) []string {
+	var revs []string
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) != 4 || strings.HasPrefix(f[0], "refs/tags/") || strings.Trim(f[1], "0") == "" {
+			continue
+		}
+		revs = append(revs, f[1])
+	}
+	return revs
 }
 
 // Install writes the hooks into dir and points the global core.hooksPath at it.

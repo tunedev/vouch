@@ -930,3 +930,37 @@ func TestGateRefusesOptedInRepoWithoutDefaultBranch(t *testing.T) {
 		t.Fatalf("background: %d %s", code, errOut)
 	}
 }
+
+// commitUnhooked commits a change on the current branch of the checkout without running any hook.
+func (w *world) commitUnhooked(msg string) {
+	f := filepath.Join(w.checkout, "calc.go")
+	b, _ := os.ReadFile(f)
+	os.WriteFile(f, append(b, []byte("// "+msg+"\n")...), 0o644)
+	w.git(w.checkout, "-c", "core.hooksPath=/nonexistent", "commit", "-qam", msg)
+}
+
+func TestPrePushGatesThePushedRefs(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	w.writeRules()
+	w.git(w.checkout, "checkout", "-q", "main")
+	w.git(w.checkout, "tag", "v1")
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "v1", "main"); err != nil {
+		t.Fatalf("a tag and an unchanged main must push: %v\n%s", err, out)
+	}
+
+	w.git(w.checkout, "checkout", "-qb", "other", "feat")
+	w.commitUnhooked("unreviewed")
+	w.git(w.checkout, "checkout", "-q", "feat")
+	if _, errOut, code := w.vouch("", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "other"); err == nil || !strings.Contains(out, "no review for") {
+		t.Fatalf("an unreviewed branch must not push because HEAD is reviewed: %v\n%s", err, out)
+	}
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "feat"); err != nil {
+		t.Fatalf("the reviewed branch must push: %v\n%s", err, out)
+	}
+}
