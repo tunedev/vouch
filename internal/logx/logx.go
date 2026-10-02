@@ -5,8 +5,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 )
 
 type ctxKey struct{}
@@ -33,18 +31,4 @@ func (h handler) WithGroup(name string) slog.Handler    { return handler{h.Handl
 // NewHandler writes one JSON object per record at level and above, including the context's attributes.
 func NewHandler(w io.Writer, level slog.Level) slog.Handler {
 	return handler{slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})}
-}
-
-// Open appends to <home>/logs/vouch.jsonl and makes it the default slog destination.
-func Open(home string, level slog.Level) (io.Closer, error) {
-	dir := filepath.Join(home, "logs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "vouch.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	slog.SetDefault(slog.New(NewHandler(f, level)))
-	return f, nil
 }

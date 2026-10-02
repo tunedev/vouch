@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -21,8 +22,23 @@ import (
 	"github.com/tunedev/vouch/internal/core/app"
 	"github.com/tunedev/vouch/internal/core/ports"
 	"github.com/tunedev/vouch/internal/core/review"
+	"github.com/tunedev/vouch/internal/logx"
 	runner "github.com/tunedev/vouch/internal/run"
 )
+
+// openLogs appends to <home>/logs/vouch.jsonl and makes it the default slog destination.
+func openLogs(home string, level slog.Level) (io.Closer, error) {
+	dir := filepath.Join(home, "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "vouch.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	slog.SetDefault(slog.New(logx.NewHandler(f, level)))
+	return f, nil
+}
 
 func loadConfig() (config.Config, error) {
 	home, err := config.Home(os.Getenv)
