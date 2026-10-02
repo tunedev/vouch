@@ -118,7 +118,7 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	}
 	cwd, _ := os.Getwd()
 	if *background {
-		out, err := app.StartBackground(ctx, backgroundSteps(cfg, childArgs(*reviewerFlag, *model, *refresh)), cwd)
+		out, err := app.StartBackground(ctx, backgroundSteps(cfg, childArgs(*reviewerFlag, *model, *refresh)), cwd, *refresh)
 		if err != nil {
 			return fail(err)
 		}
@@ -349,7 +349,7 @@ func postCommit(ctx context.Context, cfg config.Config, dir string) {
 		slog.InfoContext(ctx, "hook", "outcome", "covered by git hook")
 		return
 	}
-	app.StartBackground(ctx, backgroundSteps(cfg, nil), dir)
+	app.StartBackground(ctx, backgroundSteps(cfg, nil), dir, false)
 }
 
 func cmdInstallHook(ctx context.Context, cfg config.Config, args []string) int {

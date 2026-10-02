@@ -979,3 +979,13 @@ func TestHookDeniesPushAfterCommitInOneCommand(t *testing.T) {
 		t.Fatalf("a push before the commit gates the reviewed HEAD: %s", out)
 	}
 }
+
+func TestBackgroundRefreshReReviews(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	if _, errOut, _ := w.vouch("", "review", "--background", "--refresh"); !strings.Contains(errOut, "started") {
+		t.Fatalf("--refresh must start a review despite the archived one: %s", errOut)
+	}
+	w.waitFor("refreshed review", func() bool { return len(w.reviewDirs()) == 2 && !w.lockHeld() })
+}
