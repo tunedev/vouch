@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/tunedev/vouch/internal/core/review"
 )
 
 // Lock is a background review in progress: the process holding it and when it started.
@@ -74,6 +76,32 @@ func (s Store) Running(key string) (Lock, bool) {
 	fmt.Sscanf(string(b), "%d %s", &l.PID, &at)
 	l.Started, _ = time.Parse(time.RFC3339, at)
 	return l, true
+}
+
+func (s Store) repoLockPath(r review.RepoID) string {
+	return filepath.Join(s.Home, "running", r.Host+"__"+r.Alias()+".repo.lock")
+}
+
+// LockRepo blocks until it holds the exclusive flock on r's review lock, calling waiting first when another
+// run holds it. The lock lasts until the returned file is closed.
+func (s Store) LockRepo(r review.RepoID, waiting func()) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(s.repoLockPath(r)), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.repoLockPath(r), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		waiting()
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // MarkFailed records that the detached review of key failed, and where its output is.

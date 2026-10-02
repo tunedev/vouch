@@ -161,6 +161,17 @@ func gateSteps(cfg config.Config) app.GateSteps {
 	}
 }
 
+// checkoutRepo identifies the repository of the checkout containing dir.
+func checkoutRepo(g gitx.Git) func(ctx context.Context, dir string) (review.RepoID, error) {
+	return func(ctx context.Context, dir string) (review.RepoID, error) {
+		root, err := g.Toplevel(ctx, dir)
+		if err != nil {
+			return review.RepoID{}, err
+		}
+		return g.RepoID(ctx, root)
+	}
+}
+
 // checkoutSnapshot computes the review key of a checkout's HEAD against its local origin/<default>.
 func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error) {
 	return func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error) {

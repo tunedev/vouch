@@ -865,3 +865,54 @@ func TestMissingGitNexusNamesConfigKey(t *testing.T) {
 		t.Fatalf("code %d: %s", code, errOut)
 	}
 }
+
+func TestConcurrentReviewsOfOneRepoSerialise(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	os.WriteFile(filepath.Join(w.logs, "codex.exclusive"), nil, 0o644)
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() { _, _, code := w.vouch("", "review", "--refresh"); codes <- code }()
+	}
+	if a, b := <-codes, <-codes; a != 0 || b != 0 {
+		t.Fatalf("exit codes %d %d", a, b)
+	}
+	if w.exists(filepath.Join(w.logs, "codex.overlap")) || w.count("codex.calls") != 2 {
+		t.Fatalf("two reviews of one repo ran at once (calls %d)", w.count("codex.calls"))
+	}
+}
+
+// holdRepoLock holds the flock on the repo's review lock file until the returned release is called.
+func (w *world) holdRepoLock() func() {
+	os.MkdirAll(filepath.Join(w.home, "running"), 0o755)
+	f, err := os.OpenFile(filepath.Join(w.home, "running", "github.com__acme__widget.repo.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		w.t.Fatal(err)
+	}
+	return func() { f.Close() }
+}
+
+func TestDetachedRunWaitsForRepoThenSkipsMovedHead(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	release := w.holdRepoLock()
+	first := w.key()
+	if _, errOut, _ := w.vouch("", "review", "--background"); !strings.Contains(errOut, "started") {
+		t.Fatalf("launch: %s", errOut)
+	}
+	w.waitFor("detached run to wait for the repo", func() bool {
+		return w.logHas(func(l map[string]any) bool { return l["msg"] == "waiting for repo" && l["detached"] == true })
+	})
+	w.commit("moved on")
+	release()
+	w.waitFor("detached run to finish", func() bool { return !flocked(filepath.Join(w.home, "running", first+".lock")) })
+	if len(w.reviewDirs()) != 0 || w.exists(filepath.Join(w.home, "failed", first)) {
+		t.Fatalf("an obsolete detached run must do nothing: reviews %d", len(w.reviewDirs()))
+	}
+	if !w.logHas(func(l map[string]any) bool { return l["msg"] == "head moved" && l["key"] == first }) {
+		t.Fatal("the skip must be logged under the key")
+	}
+}
