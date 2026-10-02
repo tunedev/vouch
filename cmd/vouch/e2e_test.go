@@ -609,8 +609,21 @@ func (w *world) holdLock(started time.Time) {
 }
 
 // lockHeld reports whether some process holds the flock on the key's lock file.
-func (w *world) lockHeld() bool {
-	f, err := os.Open(w.lockPath())
+func (w *world) lockHeld() bool { return flocked(w.lockPath()) }
+
+// anyLockHeld reports whether some process holds the flock on any lock file under running/.
+func (w *world) anyLockHeld() bool {
+	locks, _ := filepath.Glob(filepath.Join(w.home, "running", "*.lock"))
+	for _, l := range locks {
+		if flocked(l) {
+			return true
+		}
+	}
+	return false
+}
+
+func flocked(path string) bool {
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
@@ -793,9 +806,13 @@ func TestGitHooksPassArgsAndStdinToRepoHookFromLinkedWorktree(t *testing.T) {
 	os.WriteFile(filepath.Join(wt, "calc.go"), append(b, []byte("// wt\n")...), 0o644)
 	w.git(wt, "commit", "-qam", "wt work")
 	head := w.git(wt, "rev-parse", "HEAD")
+	w.waitFor("post-commit review in the worktree", func() bool { return len(w.reviewDirs()) == 1 && !w.anyLockHeld() })
 
-	if _, errOut, code := w.vouchIn(wt, "", "review"); code != 0 {
-		t.Fatalf("review: %d %s", code, errOut)
+	if ref, err := w.gitErr(wt, "symbolic-ref", "HEAD"); err != nil || ref != "refs/heads/wt" {
+		t.Fatalf("the background review must leave the worktree on its branch: %q %v", ref, err)
+	}
+	if refs := w.git(w.checkout, "for-each-ref", "refs/vouch"); refs != "" {
+		t.Fatalf("the background review must not write refs into the user's repo:\n%s", refs)
 	}
 	if out, err := w.gitErr(wt, "push", "-q", "origin", "wt"); err != nil {
 		t.Fatalf("push from worktree: %v\n%s", err, out)
