@@ -1017,3 +1017,21 @@ func TestGitHooksSkipPerRefHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewAndGateLogUnderTheKey(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	w.vouch("", "gate")
+	for _, l := range w.logLines() {
+		step, _ := l["step"].(string)
+		if l["cmd"] == "review" && step != "" && step != "resolve" && l["key"] != w.key() {
+			t.Errorf("review step record without the key: %v", l)
+		}
+	}
+	if !w.logHas(func(l map[string]any) bool {
+		return l["cmd"] == "gate" && l["msg"] == "gate" && l["key"] == w.key() && l["repo"] == "github.com/acme/widget"
+	}) {
+		t.Error("the gate decision must be logged under its repo and key")
+	}
+}
