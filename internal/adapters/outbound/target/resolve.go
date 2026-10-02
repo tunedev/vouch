@@ -53,6 +53,9 @@ func (r Resolver) Resolve(ctx context.Context, cwd, arg string) (review.Target, 
 		return t, err
 	default:
 		t.Kind, t.Label = review.KindBranch, arg
+		if t.BaseSHA, err = r.defaultBase(ctx, root); err != nil {
+			return t, err
+		}
 		t.HeadSHA, err = r.Git.RevParse(ctx, root, arg)
 		return t, err
 	}
@@ -103,6 +106,14 @@ func (r Resolver) local(ctx context.Context, t review.Target, pr int) (review.Ta
 		return t, err
 	}
 	t.Kind, t.Label, t.PR = review.KindLocal, branch, pr
+	if t.BaseSHA, err = r.defaultBase(ctx, t.Checkout); err != nil {
+		return t, err
+	}
 	t.HeadSHA, err = r.Git.RevParse(ctx, t.Checkout, "HEAD")
 	return t, err
+}
+
+// defaultBase is the checkout's origin/<default>, the base the gate also computes keys against.
+func (r Resolver) defaultBase(ctx context.Context, root string) (string, error) {
+	return r.Git.RevParse(ctx, root, "origin/"+r.Git.DefaultBranch(ctx, root))
 }

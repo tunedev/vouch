@@ -14,33 +14,33 @@ type Decision struct {
 }
 
 type GateSteps struct {
-	Head    func(ctx context.Context, dir string) (review.RepoID, string, error)
-	Rules   func(repo review.RepoID) (string, error)
-	ForHead func(repo review.RepoID, head, slug string) (review.Review, bool, error)
-	Min     review.Severity
-	Enabled bool
+	Snapshot func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error)
+	Rules    func(repo review.RepoID) (string, error)
+	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
+	Min      review.Severity
+	Enabled  bool
 }
 
-// Gate allows a push only when HEAD has an archived review with nothing at or above Min.
+// Gate allows a push only when the code at HEAD has an archived review with nothing at or above Min.
 // Outside a git repo with an origin there is nothing to gate.
 func Gate(ctx context.Context, s GateSteps, dir string) Decision {
 	if !s.Enabled {
 		return Decision{Allow: true}
 	}
-	repo, head, err := s.Head(ctx, dir)
+	repo, snap, err := s.Snapshot(ctx, dir)
 	if err != nil {
 		return Decision{Allow: true}
 	}
 	if _, err := s.Rules(repo); err != nil {
 		return Decision{Reason: "vouch: " + err.Error()}
 	}
-	rv, ok, err := s.ForHead(repo, head, "")
+	rv, ok, err := s.ForKey(repo, snap.Key())
 	if err != nil {
 		return Decision{Reason: "vouch: " + err.Error()}
 	}
 	if !ok {
 		return Decision{Reason: fmt.Sprintf("vouch: no review for %s: run vouch review in the background (it can take many minutes) "+
-			"or ask the user to run it, check the findings with the user, then retry", head[:7])}
+			"or ask the user to run it, check the findings with the user, then retry", snap.Key())}
 	}
 	blocking := rv.Result.AtOrAbove(s.Min)
 	if len(blocking) == 0 {

@@ -157,3 +157,44 @@ func repoWithOrigin(t *testing.T, url string) string {
 	}
 	return dir
 }
+
+func TestSnapshotKeyFollowsCodeNotCommits(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(s string) { os.WriteFile(filepath.Join(dir, "f.txt"), []byte(s), 0o644) }
+	git("init", "-q", "-b", "main")
+	write("a\n")
+	git("add", ".")
+	git("commit", "-qm", "base")
+	git("checkout", "-qb", "feat")
+	write("a\nb\n")
+	git("commit", "-qam", "feat")
+
+	key := func() string {
+		s, err := Git{Timeout: time.Minute}.Snapshot(context.Background(), dir, "main", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Key()
+	}
+	first := key()
+	if len(first) != 25 || first[12] != '-' {
+		t.Fatalf("key shape: %q", first)
+	}
+	git("commit", "-q", "--amend", "-m", "reworded")
+	if k := key(); k != first {
+		t.Fatalf("message-only amend changed the key: %s -> %s", first, k)
+	}
+	write("a\nc\n")
+	git("commit", "-qam", "change")
+	if key() == first {
+		t.Fatal("a code change kept the key")
+	}
+}

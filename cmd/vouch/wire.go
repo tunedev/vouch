@@ -69,7 +69,8 @@ func reviewSteps(cfg config.Config) app.ReviewSteps {
 
 	return app.ReviewSteps{
 		Resolve:  res.Resolve,
-		Cached:   st.ForHead,
+		Snapshot: g.Snapshot,
+		Cached:   st.ForKey,
 		Previous: st.Previous,
 		Rules:    st.Rules,
 		Prepare: func(ctx context.Context, t review.Target) (review.Target, string, error) {
@@ -78,16 +79,7 @@ func reviewSteps(cfg config.Config) app.ReviewSteps {
 				return t, mirror, err
 			}
 			t.DefaultBranch = g.DefaultBranch(ctx, mirror)
-			if t.BaseSHA == "" {
-				base, err := g.RevParse(ctx, mirror, "origin/"+t.DefaultBranch)
-				if err != nil {
-					return t, mirror, err
-				}
-				t.BaseSHA = base
-			}
-			mb, err := g.MergeBase(ctx, mirror, t.BaseSHA, t.HeadSHA)
-			t.MergeBase = mb
-			return t, mirror, err
+			return t, mirror, nil
 		},
 		EnsureIndex: func(ctx context.Context, t review.Target, mirror string) error {
 			state, err := st.ReadState(t.Repo)
@@ -140,24 +132,32 @@ func postSteps(cfg config.Config) app.PostSteps {
 
 func gateSteps(cfg config.Config) app.GateSteps {
 	st := store.Store{Home: cfg.Home}
-	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	return app.GateSteps{
-		Head: func(ctx context.Context, dir string) (review.RepoID, string, error) {
-			root, err := g.Toplevel(ctx, dir)
-			if err != nil {
-				return review.RepoID{}, "", err
-			}
-			repo, err := g.RepoID(ctx, root)
-			if err != nil {
-				return repo, "", err
-			}
-			head, err := g.RevParse(ctx, root, "HEAD")
-			return repo, head, err
-		},
-		Rules:   st.Rules,
-		ForHead: st.ForHead,
-		Min:     min,
-		Enabled: cfg.GateEnabled,
+		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		Rules:    st.Rules,
+		ForKey:   st.ForKey,
+		Min:      min,
+		Enabled:  cfg.GateEnabled,
+	}
+}
+
+// checkoutSnapshot computes the review key of a checkout's HEAD against its local origin/<default>.
+func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error) {
+	return func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error) {
+		root, err := g.Toplevel(ctx, dir)
+		if err != nil {
+			return review.RepoID{}, review.Snapshot{}, err
+		}
+		repo, err := g.RepoID(ctx, root)
+		if err != nil {
+			return repo, review.Snapshot{}, err
+		}
+		base, err := g.RevParse(ctx, root, "origin/"+g.DefaultBranch(ctx, root))
+		if err != nil {
+			return repo, review.Snapshot{}, err
+		}
+		snap, err := g.Snapshot(ctx, root, base, "HEAD")
+		return repo, snap, err
 	}
 }

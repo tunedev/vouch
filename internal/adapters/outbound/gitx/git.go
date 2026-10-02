@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tunedev/vouch/internal/core/review"
 	"github.com/tunedev/vouch/internal/run"
 )
 
@@ -98,4 +99,18 @@ func (g Git) Diff(ctx context.Context, mirror, base, head string) (string, error
 	b, err := run.Cmd(ctx, g.Timeout, mirror, nil, "git", "diff", "--no-color", "--no-ext-diff", "-U3",
 		"--src-prefix=a/", "--dst-prefix=b/", base, head)
 	return string(b), err
+}
+
+// Snapshot resolves the merge-base of base and head, and the trees a review key is built from.
+func (g Git) Snapshot(ctx context.Context, dir, base, head string) (review.Snapshot, error) {
+	mb, err := g.MergeBase(ctx, dir, base, head)
+	if err != nil {
+		return review.Snapshot{}, err
+	}
+	trees, err := g.out(ctx, dir, "rev-parse", head+"^{tree}", mb+"^{tree}")
+	if err != nil {
+		return review.Snapshot{}, err
+	}
+	t := strings.Fields(trees)
+	return review.Snapshot{MergeBase: mb, HeadTree: t[0], BaseTree: t[1]}, nil
 }
