@@ -11,24 +11,32 @@ import (
 // BackgroundSteps start a review of a checkout's HEAD in a detached process.
 // Start takes the key's lock and spawns the review, reporting false when the key is already locked.
 type BackgroundSteps struct {
-	Snapshot func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error)
+	Repo     func(ctx context.Context, dir string) (review.RepoID, error)
+	Snapshot func(ctx context.Context, dir, rev string) (review.Snapshot, error)
 	OptedIn  func(repo review.RepoID) bool
 	Cached   func(repo review.RepoID, key string) (review.Review, bool, error)
 	Start    func(ctx context.Context, dir, key string) (bool, error)
 }
 
 // StartBackground starts a detached review of dir's HEAD and reports what it did: "no repo", "not opted in",
-// "lookup failed", "reviewed", "running", "start failed" or "started".
+// "snapshot failed", "lookup failed", "reviewed", "running", "start failed" or "started".
+// A snapshot failure is logged and reported without an error.
 func StartBackground(ctx context.Context, s BackgroundSteps, dir string) (string, error) {
-	repo, snap, err := s.Snapshot(ctx, dir)
+	repo, err := s.Repo(ctx, dir)
 	if err != nil {
 		return outcome(ctx, "no repo", nil)
 	}
-	key := snap.Key()
-	ctx = logx.With(ctx, "repo", repo.String(), "key", key)
+	ctx = logx.With(ctx, "repo", repo.String())
 	if !s.OptedIn(repo) {
 		return outcome(ctx, "not opted in", nil)
 	}
+	snap, err := s.Snapshot(ctx, dir, "HEAD")
+	if err != nil {
+		slog.ErrorContext(ctx, "background", "outcome", "snapshot failed", "error", err.Error())
+		return "snapshot failed", nil
+	}
+	key := snap.Key()
+	ctx = logx.With(ctx, "key", key)
 	_, cached, err := s.Cached(repo, key)
 	if err != nil {
 		return outcome(ctx, "lookup failed", err)

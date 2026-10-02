@@ -18,7 +18,8 @@ type Decision struct {
 }
 
 type GateSteps struct {
-	Snapshot func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error)
+	Repo     func(ctx context.Context, dir string) (review.RepoID, error)
+	Snapshot func(ctx context.Context, dir, rev string) (review.Snapshot, error)
 	OptedIn  func(repo review.RepoID) bool
 	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
 	Running  func(key string) (time.Time, bool)
@@ -40,13 +41,17 @@ func decide(ctx context.Context, s GateSteps, dir string) Decision {
 	if !s.Enabled {
 		return Decision{Allow: true, Rule: "disabled"}
 	}
-	repo, snap, err := s.Snapshot(ctx, dir)
+	repo, err := s.Repo(ctx, dir)
 	if err != nil {
-		slog.InfoContext(ctx, "gate: no snapshot", "error", err.Error())
+		slog.InfoContext(ctx, "gate: no repo", "error", err.Error())
 		return Decision{Allow: true, Rule: "no repo"}
 	}
 	if !s.OptedIn(repo) {
 		return Decision{Allow: true, Rule: "not opted in"}
+	}
+	snap, err := s.Snapshot(ctx, dir, "HEAD")
+	if err != nil {
+		return Decision{Rule: "snapshot failed", Reason: "vouch: " + snapshotFailed(repo, err).Error()}
 	}
 	key := snap.Key()
 	rv, ok, err := s.ForKey(repo, key)
@@ -65,6 +70,12 @@ func decide(ctx context.Context, s GateSteps, dir string) Decision {
 	}
 	return Decision{Rule: "no review", Reason: fmt.Sprintf("vouch: no review for %s: run `vouch review --background`, "+
 		"or ask the user to run vouch review; it can take many minutes. Check the findings with the user, then retry", key)}
+}
+
+// snapshotFailed explains a review key that an opted-in repo cannot compute, usually a missing origin/HEAD.
+func snapshotFailed(repo review.RepoID, err error) error {
+	return fmt.Errorf("cannot compute the review key for %s: %v\n"+
+		"If origin's default branch is not main, run: git remote set-head origin --auto", repo, err)
 }
 
 func judge(rv review.Review, min review.Severity) Decision {
