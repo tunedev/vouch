@@ -211,7 +211,7 @@ func detached(ctx context.Context, cfg config.Config, cwd, key string, refresh b
 		return code
 	}
 	defer lock.Close()
-	_, snap, err := checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
+	snap, err := checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd, "HEAD")
 	if err == nil && snap.Key() != key {
 		slog.InfoContext(ctx, "head moved", "head_key", snap.Key())
 		return 0

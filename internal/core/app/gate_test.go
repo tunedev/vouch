@@ -11,8 +11,9 @@ import (
 
 func gateWith(rv review.Review, found bool) GateSteps {
 	return GateSteps{
-		Snapshot: func(context.Context, string) (review.RepoID, review.Snapshot, error) {
-			return review.RepoID{}, review.Snapshot{HeadTree: strings.Repeat("a", 40), BaseTree: strings.Repeat("b", 40)}, nil
+		Repo: func(context.Context, string) (review.RepoID, error) { return review.RepoID{}, nil },
+		Snapshot: func(context.Context, string, string) (review.Snapshot, error) {
+			return review.Snapshot{HeadTree: strings.Repeat("a", 40), BaseTree: strings.Repeat("b", 40)}, nil
 		},
 		OptedIn: func(review.RepoID) bool { return true },
 		ForKey:  func(review.RepoID, string) (review.Review, bool, error) { return rv, found, nil },

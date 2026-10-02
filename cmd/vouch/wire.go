@@ -134,8 +134,11 @@ func postSteps(cfg config.Config) app.PostSteps {
 
 func ackSteps(cfg config.Config) app.AckSteps {
 	st := store.Store{Home: cfg.Home}
+	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	return app.AckSteps{
-		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		Repo:     checkoutRepo(g),
+		Snapshot: checkoutSnapshot(g),
+		OptedIn:  optedIn(st),
 		ForKey:   st.ForKey,
 		Load:     st.Load,
 		Ack:      st.Ack,
@@ -146,8 +149,10 @@ func ackSteps(cfg config.Config) app.AckSteps {
 func gateSteps(cfg config.Config) app.GateSteps {
 	st := store.Store{Home: cfg.Home}
 	min, _ := review.ParseSeverity(cfg.GateSeverity)
+	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	return app.GateSteps{
-		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		Repo:     checkoutRepo(g),
+		Snapshot: checkoutSnapshot(g),
 		OptedIn:  optedIn(st),
 		ForKey:   st.ForKey,
 		Running: func(key string) (time.Time, bool) {
@@ -172,23 +177,18 @@ func checkoutRepo(g gitx.Git) func(ctx context.Context, dir string) (review.Repo
 	}
 }
 
-// checkoutSnapshot computes the review key of a checkout's HEAD against its local origin/<default>.
-func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error) {
-	return func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error) {
+// checkoutSnapshot computes the review key of rev in the checkout containing dir, against its local origin/<default>.
+func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir, rev string) (review.Snapshot, error) {
+	return func(ctx context.Context, dir, rev string) (review.Snapshot, error) {
 		root, err := g.Toplevel(ctx, dir)
 		if err != nil {
-			return review.RepoID{}, review.Snapshot{}, err
-		}
-		repo, err := g.RepoID(ctx, root)
-		if err != nil {
-			return repo, review.Snapshot{}, err
+			return review.Snapshot{}, err
 		}
 		base, err := g.RevParse(ctx, root, "origin/"+g.DefaultBranch(ctx, root))
 		if err != nil {
-			return repo, review.Snapshot{}, err
+			return review.Snapshot{}, err
 		}
-		snap, err := g.Snapshot(ctx, root, base, "HEAD")
-		return repo, snap, err
+		return g.Snapshot(ctx, root, base, rev)
 	}
 }
 
@@ -202,8 +202,10 @@ func optedIn(st store.Store) func(review.RepoID) bool {
 // backgroundSteps starts detached reviews that run with childArgs in addition to --lock-key.
 func backgroundSteps(cfg config.Config, childArgs []string) app.BackgroundSteps {
 	st := store.Store{Home: cfg.Home}
+	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	return app.BackgroundSteps{
-		Snapshot: checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		Repo:     checkoutRepo(g),
+		Snapshot: checkoutSnapshot(g),
 		OptedIn:  optedIn(st),
 		Cached:   st.ForKey,
 		Start:    start(st, childArgs),

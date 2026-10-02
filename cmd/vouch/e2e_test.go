@@ -916,3 +916,17 @@ func TestDetachedRunWaitsForRepoThenSkipsMovedHead(t *testing.T) {
 		t.Fatal("the skip must be logged under the key")
 	}
 }
+
+func TestGateRefusesOptedInRepoWithoutDefaultBranch(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.git(w.checkout, "update-ref", "refs/remotes/origin/trunk", "origin/main")
+	w.git(w.checkout, "remote", "set-head", "origin", "-d")
+	w.git(w.checkout, "update-ref", "-d", "refs/remotes/origin/main")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "git remote set-head origin --auto") {
+		t.Fatalf("gate: %d %s", code, errOut)
+	}
+	if _, errOut, code := w.vouch("", "review", "--background"); code != 0 || !strings.Contains(errOut, "snapshot failed") {
+		t.Fatalf("background: %d %s", code, errOut)
+	}
+}

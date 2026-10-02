@@ -10,7 +10,9 @@ import (
 )
 
 type AckSteps struct {
-	Snapshot func(ctx context.Context, dir string) (review.RepoID, review.Snapshot, error)
+	Repo     func(ctx context.Context, dir string) (review.RepoID, error)
+	Snapshot func(ctx context.Context, dir, rev string) (review.Snapshot, error)
+	OptedIn  func(repo review.RepoID) bool
 	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
 	Load     func(id string) (review.Review, error)
 	Ack      func(id string, at time.Time) error
@@ -34,9 +36,16 @@ func ackTarget(ctx context.Context, s AckSteps, dir, id string) (review.Review, 
 	if id != "" {
 		return s.Load(id)
 	}
-	repo, snap, err := s.Snapshot(ctx, dir)
+	repo, err := s.Repo(ctx, dir)
 	if err != nil {
 		return review.Review{}, err
+	}
+	if !s.OptedIn(repo) {
+		return review.Review{}, fmt.Errorf("%s has not opted in: it has no rules.md", repo)
+	}
+	snap, err := s.Snapshot(ctx, dir, "HEAD")
+	if err != nil {
+		return review.Review{}, snapshotFailed(repo, err)
 	}
 	rv, ok, err := s.ForKey(repo, snap.Key())
 	if err == nil && !ok {
