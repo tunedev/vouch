@@ -202,7 +202,10 @@ func start(st store.Store, childArgs []string) func(ctx context.Context, dir, ke
 			return false, err
 		}
 		slog.InfoContext(ctx, "background spawned", "child_pid", pid, "log", st.LogPath(key))
-		return true, st.SetLockPID(lock, pid, time.Now())
+		if err := st.SetLockPID(lock, pid, time.Now()); err != nil {
+			slog.ErrorContext(ctx, "background lock pid", "error", err.Error())
+		}
+		return true, nil
 	}
 }
 
@@ -226,5 +229,9 @@ func spawn(ctx context.Context, st store.Store, lock *os.File, dir, key string, 
 	if err := c.Start(); err != nil {
 		return 0, err
 	}
-	return c.Process.Pid, c.Process.Release()
+	pid := c.Process.Pid
+	if err := c.Process.Release(); err != nil {
+		slog.ErrorContext(ctx, "background release", "error", err.Error())
+	}
+	return pid, nil
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/tunedev/vouch/internal/adapters/inbound/hook"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
@@ -100,7 +101,7 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	refresh := fs.Bool("refresh", false, "ignore an archived review for this code")
 	background := fs.Bool("background", false, "start the review in a detached process and return")
-	lockKey := fs.String("lock-key", "", "internal: the background lock this detached run releases")
+	lockKey := fs.String("lock-key", "", "internal: the review key this detached run was launched for")
 	reviewerFlag := fs.String("reviewer", "", "codex or claude")
 	model := fs.String("model", "", "reviewer model")
 	if err := fs.Parse(args); err != nil {
@@ -125,7 +126,6 @@ func cmdReview(ctx context.Context, cfg config.Config, args []string) int {
 		return 0
 	}
 	if *lockKey != "" {
-		ctx = logx.With(ctx, "detached", true, "lock_key", *lockKey)
 		return detached(ctx, cfg, cwd, *lockKey, *refresh)
 	}
 	return reviewNow(ctx, cfg, cwd, fs.Arg(0), *refresh, false)
@@ -165,9 +165,13 @@ func childArgs(reviewer, model string, refresh bool) []string {
 	return a
 }
 
+// lockFD is the inherited flocked lock file; it stays open here and is hidden from grandchildren.
+const lockFD = 3
+
 // detached runs the review a background launch locked key for. It does nothing when HEAD has moved off
 // that key, and prints no review body because its output is the key's log.
 func detached(ctx context.Context, cfg config.Config, cwd, key string, refresh bool) int {
+	syscall.CloseOnExec(lockFD)
 	ctx = logx.With(ctx, "detached", true, "lock_key", key)
 	_, snap, err := checkoutSnapshot(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
 	if err == nil && snap.Key() != key {
