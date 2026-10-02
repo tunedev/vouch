@@ -103,12 +103,12 @@ detaches.
 `vouch review --background`:
 
 1. computes the key; exits 0 if the repo is not opted in or a review for the key exists;
-2. takes `reviews/.running/<key>.lock` (PID and start time) with an exclusive create;
+2. takes `~/.vouch/running/<key>.lock` (PID and start time) with an exclusive create;
    if the lock exists and its PID is alive, exits 0;
 3. re-executes itself detached (new session, stdin closed, output to
    `~/.vouch/logs/<key>.log`) and returns;
 4. the detached run reviews, archives, and removes the lock. On failure it writes
-   `reviews/.failed/<key>` holding the log path, then removes the lock.
+   `~/.vouch/failed/<key>` holding the log path, then removes the lock.
 
 A lock whose PID is dead is stale and is replaced.
 
@@ -134,14 +134,15 @@ Evaluated in order:
 |---|---|
 | Gate disabled, or not a git repo with an origin | allow |
 | No `rules.md` for the repo | allow |
-| Lock for the key held by a live PID | refuse: `review <key> running for <dur>, retry when done` |
-| `.failed/<key>` exists and no review | refuse: `review <key> failed, see <log>` |
-| No review for the key | refuse: `no review: run vouch review` |
-| Findings at or above `gate_severity` | refuse: list them, fix and commit |
-| Other findings, no ack | refuse: list them, `show these to the user, then they run: vouch ack` |
-| No findings, or acked | allow |
+| Review for the key: findings at or above `gate_severity` | refuse: list them, fix and commit |
+| Review for the key: other findings, no ack | refuse: list them, `show these to the user, then they run: vouch ack` |
+| Review for the key: no findings, or acked | allow |
+| No review; lock for the key held by a live PID | refuse: `review <key> running for <dur>, retry when done` |
+| No review; `failed/<key>` exists | refuse: `review <key> failed, see <log>` |
+| No review | refuse: `no review: run vouch review` |
 
-A successful review for the key clears `.failed/<key>`.
+An archived review decides on its own, so a running `--refresh` or an old failure
+marker never hides it. A successful detached review clears `failed/<key>`.
 
 ## 4. Missing gitnexus
 
@@ -171,7 +172,7 @@ review's whole story out of interleaved runs:
 | process start | `cmd`, `pid`, `version` |
 | repo identified | `repo` |
 | target resolved | `kind`, `slug`, `head_sha`, `base_sha`, `key` |
-| review started | `review_id`, `reviewer`, `model` |
+| review started | `review_id`, `reviewer` |
 
 A small `logx` package provides `logx.With(ctx, attrs...) context.Context` and a
 `slog.Handler` wrapper that adds the context's attributes to every record. The
@@ -198,7 +199,7 @@ own credential stores.
 
 **Background runs** also redirect the detached process's raw stdout and stderr to
 `~/.vouch/logs/<key>.log`, which catches panics and anything written outside slog.
-The `.failed/<key>` marker points at both.
+The `failed/<key>` marker points at the log.
 
 **Config:** `log_level` (default `info`), overridable with `VOUCH_LOG_LEVEL`. No
 rotation: one review is tens of lines; revisit if the file becomes a problem.
@@ -214,7 +215,7 @@ commands, the commit-review-ack-push flow, where the archive and logs live, and 
 
 | Failure | Behaviour |
 |---|---|
-| Background review fails | `.failed/<key>` plus log; gate refuses with the log path |
+| Background review fails | `failed/<key>` plus log; gate refuses with the log path |
 | Stale lock (dead PID) | replaced on the next launch |
 | Global `core.hooksPath` already set elsewhere | install refuses, names the current value |
 | Hook stdin not valid JSON | `vouch hook` allows (exit 0), as today |
