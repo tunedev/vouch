@@ -52,13 +52,15 @@ different code. A wrong miss costs one extra review.
 | Event | Owner | Action |
 |---|---|---|
 | Any commit | git `post-commit` (global) | `vouch review --background` |
-| Push from a terminal | git `pre-push` (global) | `vouch gate`; non-zero refuses the push |
-| Push or `gh pr create` from Claude | Claude `PreToolUse` | `vouch gate`; deny before the command runs |
+| Any merge or pull without conflicts | git `post-merge` (global) | `vouch review --background` |
+| Push from a terminal | git `pre-push` (global) | `vouch gate --pre-push` on the pushed refs; non-zero refuses the push |
+| Push or `gh pr create` from Claude | Claude `PreToolUse` | `vouch gate` on HEAD; deny before the command runs |
+| Push or `gh pr create` after a commit in the same Claude command | Claude `PreToolUse` | deny: commit and push in separate commands |
 | Commit from Claude, in a repo the global hooks do not reach | Claude `PostToolUse` | `vouch review --background` |
 | `vouch ack` from Claude | Claude `PreToolUse` | deny (see 3) |
 
-A Claude push is gated twice (`PreToolUse`, then `pre-push`). The gate is a fast
-read-only check, so both runs give the same answer.
+A Claude push is gated twice (`PreToolUse` on HEAD, then `pre-push` on the pushed
+refs). The gate is a fast read-only check.
 
 ### Global git hooks
 
@@ -67,12 +69,22 @@ read-only check, so both runs give the same answer.
 - writes `~/.vouch/githooks/` and runs
   `git config --global core.hooksPath ~/.vouch/githooks`;
 - refuses if a global `core.hooksPath` is already set to another directory;
-- `post-commit` starts the background review, then runs the repo's
-  `.git/hooks/post-commit` if present;
-- `pre-push` runs the gate; only if it passes does it run the repo's
-  `.git/hooks/pre-push`, with the same arguments and stdin;
+- `post-commit` and `post-merge` start the background review, then run the repo's
+  own hook of the same name if present;
+- `pre-push` buffers its stdin and hands it to `vouch gate --pre-push`; only if that
+  passes does it run the repo's `.git/hooks/pre-push`, with the same arguments and stdin.
+  `gate --pre-push` reads `<local ref> <local sha> <remote ref> <remote sha>` lines,
+  skips deletions (all-zero local sha) and tags (`refs/tags/`), and gates each
+  remaining local sha against the checkout's `origin/<default>`; all must pass, and the
+  first refusal is reported;
 - every other standard hook name gets a passthrough stub that runs
-  `.git/hooks/<name>` if present, so existing per-repo hooks keep working.
+  `.git/hooks/<name>` if present, so existing per-repo hooks keep working, except
+  `reference-transaction` and `post-index-change`: they fire per ref and per index
+  write, so they are not installed (and removed from an existing install), and a
+  repo's own copies of them do not run under the global hooks path;
+- every external command vouch runs, and the detached review, runs without git's
+  repo-local environment (`git rev-parse --local-env-vars`), so a hook's `GIT_DIR` or
+  `GIT_INDEX_FILE` never redirects vouch's git commands to the user's repo.
 
 Repos that set a local `core.hooksPath` (husky, lefthook) override the global one and
 get no git-hook coverage; the Claude hooks still cover Claude's commits and pushes
@@ -80,8 +92,13 @@ there.
 
 ### Opt-in
 
-A repo opts in by having `rules.md` in the vouch home. Without it, the gate allows and
-`--background` exits 0 without doing anything. This replaces the current behaviour
+A repo opts in by having `rules.md` in the vouch home. The gate, the background launch
+and `ack` identify the repo and check opt-in before computing the key. Without
+`rules.md`, the gate allows and `--background` exits 0 without doing anything. In an
+opted-in repo a key that cannot be computed (no `origin/HEAD` and a default branch
+other than `main`) refuses the gate with the error and the hint
+`git remote set-head origin --auto`, and `--background` logs it and reports
+`snapshot failed`. This replaces the current behaviour
 where missing rules refuse the push, which would block every repo on the machine
 under a global hook.
 
@@ -91,7 +108,9 @@ under a global hook.
 `PreToolUse` Bash hook and a new `PostToolUse` Bash hook, both running `vouch hook`.
 `vouch hook` dispatches on `hook_event_name`:
 
-- `PreToolUse`: gate pushes and `gh pr create` (unchanged); deny `vouch ack`.
+- `PreToolUse`: deny `vouch ack`; deny a push or `gh pr create` that follows a
+  `git commit` in the same command, since the new commit does not exist yet to be
+  reviewed; otherwise gate pushes and `gh pr create` on HEAD.
 - `PostToolUse`: when the command contained `git commit`, and the repo's effective
   `core.hooksPath` is not the vouch directory, start `vouch review --background`.
 
@@ -102,18 +121,27 @@ detaches.
 
 `vouch review --background`:
 
-1. computes the key; exits 0 if the repo is not opted in or a review for the key exists;
+1. identifies the repo and exits 0 if it is not opted in; computes the key and exits 0
+   if a review for it exists, unless `--refresh` is given;
 2. takes an exclusive `flock` on `~/.vouch/running/<key>.lock` (the file holds PID and
    start time); if another process holds it, exits 0;
 3. re-executes itself detached (new session, stdin closed, output to
    `~/.vouch/logs/<key>.log`), passing it the locked file and any `--reviewer`,
    `--model`, `--refresh`, and returns;
-4. the detached run holds the lock until it exits, however it exits. If HEAD's key no
-   longer matches the locked key it exits 0 without reviewing. Otherwise it reviews and
+4. the detached run holds the lock until it exits, however it exits. It first waits for
+   the repo's review lock (below). If HEAD's key then no longer matches the locked key
+   it exits 0 without reviewing. Otherwise it reviews and
    archives; on failure it writes `~/.vouch/failed/<key>` holding the log path. It never
    prints the review body, since its output is a log.
 
 Lock files are never deleted; "running" means the flock is held.
+
+### Repo review lock
+
+The mirror is per repo, so every review run, foreground and detached, holds a blocking
+`flock` on `~/.vouch/running/<host>__<owner>__<name>.repo.lock` from before the cache
+lookup until it ends. A run that has to wait says so on stderr and logs
+`waiting for repo`. Foreground reviews take no key lock.
 
 ## 3. Ack
 
@@ -137,6 +165,9 @@ Evaluated in order:
 |---|---|
 | Gate disabled, or not a git repo with an origin | allow |
 | No `rules.md` for the repo | allow |
+| `--pre-push` with only tags and deletions | allow |
+| Key cannot be computed | refuse: the error, and `git remote set-head origin --auto` |
+| Head tree equals merge-base tree (empty diff) | allow |
 | Review for the key: findings at or above `gate_severity` | refuse: list them, fix and commit |
 | Review for the key: other findings, no ack | refuse: list them, `show these to the user, then they run: vouch ack` |
 | Review for the key: no findings, or acked | allow |
@@ -144,7 +175,8 @@ Evaluated in order:
 | No review; `failed/<key>` exists | refuse: `review <key> failed, see <log>` |
 | No review | refuse: `no review: run vouch review` |
 
-An archived review decides on its own, so a running `--refresh` or an old failure
+With `--pre-push` the rows from the key down are evaluated for each pushed sha. An
+archived review decides on its own, so a running `--refresh` or an old failure
 marker never hides it. A successful detached review clears `failed/<key>`.
 
 ## 4. Missing gitnexus
@@ -174,11 +206,13 @@ review's whole story out of interleaved runs:
 |---|---|
 | process start | `cmd`, `pid`, `version` |
 | repo identified | `repo` |
-| target resolved | `kind`, `slug`, `head_sha`, `base_sha`, `key` |
+| target resolved | `kind`, `slug`, `head_sha`, `key` (from the checkout) |
+| mirror prepared | `base_sha`, `merge_base`, `key` (from the mirror) |
 | review started | `review_id`, `reviewer` |
 
 A small `logx` package provides `logx.With(ctx, attrs...) context.Context` and a
-`slog.Handler` wrapper that adds the context's attributes to every record. The
+`slog.Handler` wrapper that adds the context's attributes to every record; a key the
+context already carries takes the new value. The
 composition root installs it with `slog.SetDefault`; code logs with
 `slog.InfoContext(ctx, ...)`. No logger is threaded through ports or step structs.
 
@@ -191,9 +225,9 @@ composition root installs it with `slog.SetDefault`; code logs with
 | reviewer retry | WARN | `attempt`, `error` |
 | `run.Cmd` | DEBUG | every external command: `argv`, `dir`, `duration_ms`, `exit` |
 | `run.Cmd` | WARN | non-zero exit or timeout: the above plus the stderr tail (2 KB) |
-| gate | INFO | the gate table row that decided, `allow` |
+| gate | INFO | the gate table row that decided, `allow`, with `repo`, `rev` and `key` once known |
 | hook | INFO | `event`, matched command kind (`push`, `pr_create`, `commit`, `ack`), `dir`, decision |
-| background | INFO | outcome (started, running, reviewed, not opted in), detached PID, head moved |
+| background | INFO | outcome (started, running, reviewed, not opted in, snapshot failed), detached PID, waiting for repo, head moved; detached runs carry `key` |
 
 Human output on stdout and stderr is unchanged; logs never go to the terminal.
 Prompts, diffs and review bodies are not logged (they are archived already). Secrets
