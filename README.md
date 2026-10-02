@@ -56,7 +56,7 @@ does not.
 A commit starts a background review. The gate refuses a push while the review is
 running, if it failed, or if it has findings at or above `gate_severity` (fix those).
 Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you have
-read them; Claude's hook refuses to run `vouch ack` itself. An ack belongs to the
+read them; Claude's hook refuses to run `vouch ack` itself, a guardrail for a cooperative agent rather than a security boundary. An ack belongs to the
 review, so it survives an amend that leaves the code unchanged.
 
 ## Where things live

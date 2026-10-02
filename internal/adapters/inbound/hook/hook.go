@@ -40,14 +40,14 @@ type Match struct {
 	Dir    string
 }
 
-// Classify lists, in order, the pushes, PR creations and commits in command.
+// Classify lists, in order, the pushes, PR creations, commits and vouch acks in command.
 // A preceding `cd <path>` segment changes the directory for later segments.
 func Classify(command, cwd string) []Match {
 	dir := cwd
 	var ms []Match
 	for _, seg := range segments.Split(command, -1) {
 		s := strings.TrimRight(strings.TrimLeft(strings.TrimSpace(seg), "({ \t"), ")} \t")
-		words := strings.Fields(assigns.ReplaceAllString(s, ""))
+		words := commandWords(strings.Fields(assigns.ReplaceAllString(s, "")))
 		if len(words) == 0 {
 			continue
 		}
@@ -74,6 +74,19 @@ func Classify(command, cwd string) []Match {
 		}
 	}
 	return ms
+}
+
+var wrappers = []string{"env", "command", "exec", "time", "nohup", "sudo", "!", "then", "do", "else"}
+
+// commandWords drops leading wrappers and shell keywords and unquotes the command word.
+func commandWords(words []string) []string {
+	for len(words) > 0 && slices.Contains(wrappers, words[0]) {
+		words = words[1:]
+	}
+	if len(words) > 0 {
+		words[0] = strings.Trim(words[0], `"'`)
+	}
+	return words
 }
 
 // Find returns the first match whose action is one of as.
