@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,5 +50,26 @@ func TestSandboxMustBeReadOnly(t *testing.T) {
 	_, err := Load(t.TempDir(), env(map[string]string{"VOUCH_SANDBOX": "danger-full-access"}))
 	if err == nil || !strings.Contains(err.Error(), "sandbox") {
 		t.Fatalf("want sandbox error, got %v", err)
+	}
+}
+
+func TestLogLevelFromEnvAndValidated(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == "VOUCH_LOG_LEVEL" {
+				return v
+			}
+			return ""
+		}
+	}
+	c, err := Load(t.TempDir(), env("debug"))
+	if err != nil || c.Level() != slog.LevelDebug {
+		t.Fatalf("debug: %v %v", c.Level(), err)
+	}
+	if c, _ := Load(t.TempDir(), env("")); c.Level() != slog.LevelInfo {
+		t.Fatalf("default must be info, got %v", c.Level())
+	}
+	if _, err := Load(t.TempDir(), env("loud")); err == nil {
+		t.Fatal("unknown level must fail validation")
 	}
 }
