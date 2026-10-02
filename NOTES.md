@@ -274,3 +274,46 @@ Verified on real PRs:
   changed symbols `detect-changes` resolved were headings; the brief prints
   "No changed code symbols found in the graph... documentation-only... 8
   heading symbol(s) excluded" and spends zero `impact` calls on it.
+
+## Increment: review key, commit trigger, ack (2026-10-02)
+
+### Pattern
+
+- Reviews are keyed by `<head tree>-<merge-base tree>`, not by commit SHA. A message-only amend or a rebase that leaves the trees alone reuses the archived review; the e2e cache-hit and amend tests make no reviewer call.
+- A commit starts the review in a detached re-exec of `vouch review`. The child holds a `flock` on `running/<key>.lock` (fd passed via `ExtraFiles`); the kernel drops the lock when the child dies, so a crashed review cannot stay "running". Failures leave `failed/<key>` for `vouch gate` to report.
+- `install-hook --git` sets a global `core.hooksPath` to `~/.vouch/githooks`. Every hook name git runs is a passthrough to the repo's own `.git/hooks/<name>` (args and stdin preserved, linked worktrees resolved), except `post-commit` (review) and `pre-push` (gate).
+- `logx.With` carries slog attributes (repo, slug, head, id) in the context, so every step of a review logs under the review it belongs to. Logs never carry prompts, diffs or review bodies.
+- `vouch ack` is a user-only act; the Claude hook denies it. Pushing a review with findings requires it.
+
+### What surprised me
+
+- The first lock was a PID file. It had a remove/create race between a stale-lock sweep and a new launcher, and a gap between the launcher writing its own PID and the child taking over. Both disappear with a flock owned by the child; lock files are never deleted.
+- The flock fd then leaked: fd 3 was inherited by the reviewer's own children, so an orphaned grandchild kept the key "running" forever. Marking it close-on-exec in the child fixed it (`TestOrphanedGrandchildDoesNotHoldTheLock`).
+- The planned hook-name list for the global path missed server-side hooks (`pre-receive`, `update`, `post-receive`, and the p4 hooks). Under a global `core.hooksPath` a repo's own copies silently stop firing, so they are now passthroughs too.
+- The ack guardrail cannot be a regex over the command text: a commit message mentioning "vouch ack" would be denied. It strips wrapper and keyword tokens and quotes per segment instead. It is a guardrail for a cooperative agent; `bash -c` and writing `ack.json` directly still get past it.
+- Detached runs are cheap to verify end to end: the whole e2e package runs in about 6.7s, with the detached-review cases at 0.2-0.6s each (`TestBackgroundReviewRunsDetached` 0.28s, `TestGitHooksReviewOnCommitAndGatePush` 0.60s).
+
+### What I would do differently
+
+- Write the lock as a flock from the start. The PID-file version cost two review rounds.
+- Enumerate git's hook names from `githooks(5)` before writing the passthrough list, not from memory.
+- Record a red phase for every task; Tasks 3 and 6 shipped without one.
+
+### What I still do not understand
+
+- flock semantics on network filesystems. `~/.vouch` is local here, so this is unverified.
+- Whether `fsmonitor-watchman` needs a passthrough; it is excluded because git reads it via `core.fsmonitor`.
+- Known gaps left open: `env FOO=1 vouch ack`, `sudo -u x vouch ack` and `if/while vouch ack` evade the ack guardrail; `pre-push` fails closed everywhere if the vouch binary disappears; a vouch path containing `'` breaks the generated scripts.
+- Manual acceptance on a real repo is pending. Run from `~/forge/vouch` after `make install`:
+
+  ```
+  vouch install-hook --git
+  vouch install-hook
+  git commit --allow-empty -m "probe"   # starts a background review
+  vouch gate; echo "exit $?"            # expect: running
+  jq -c 'select(.cmd=="review" and .detached==true) | {msg, step, duration_ms}' ~/.vouch/logs/vouch.jsonl | tail
+  git commit --amend -m "probe reworded" && vouch review   # expect: archived review, no reviewer call
+  git reset --hard HEAD~1
+  ```
+
+  Paste its output here.
