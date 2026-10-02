@@ -4,37 +4,40 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
-func TestShouldGate(t *testing.T) {
+func TestClassify(t *testing.T) {
 	cases := []struct {
-		cmd, wantDir string
-		gate         bool
+		cmd  string
+		want []Match
 	}{
-		{"git push origin feat", "/w", true},
-		{"git add . && git commit -m x && git push", "/w", true},
-		{"git -C ../other push", "/other", true},
-		{"FOO=1 git push --force-with-lease", "/w", true},
-		{"gh pr create --fill", "/w", true},
-		{"git status", "", false},
-		{"echo git push", "", false},
-		{"ls", "", false},
-		{"git add .\ngit push", "/w", true},
-		{"(git push)", "/w", true},
-		{"{ git push; }", "/w", true},
-		{"git --no-pager push", "/w", true},
-		{"git -c core.x=y push origin", "/w", true},
-		{"git --git-dir=.git push", "/w", true},
-		{"cd ../repo && git push", "/repo", true},
-		{"cd /abs && git -C sub push", "/abs/sub", true},
-		{"git push-foo", "", false},
-		{"git log --oneline", "", false},
+		{"git push origin feat", []Match{{Push, "/w"}}},
+		{"git add . && git commit -m x && git push", []Match{{Commit, "/w"}, {Push, "/w"}}},
+		{"git -C ../other push", []Match{{Push, "/other"}}},
+		{"FOO=1 git push --force-with-lease", []Match{{Push, "/w"}}},
+		{"gh pr create --fill", []Match{{PRCreate, "/w"}}},
+		{"git status", nil},
+		{"echo git push", nil},
+		{"ls", nil},
+		{"git add .\ngit push", []Match{{Push, "/w"}}},
+		{"(git push)", []Match{{Push, "/w"}}},
+		{"{ git push; }", []Match{{Push, "/w"}}},
+		{"git --no-pager push", []Match{{Push, "/w"}}},
+		{"git -c core.x=y push origin", []Match{{Push, "/w"}}},
+		{"git --git-dir=.git push", []Match{{Push, "/w"}}},
+		{"cd ../repo && git push", []Match{{Push, "/repo"}}},
+		{"cd /abs && git -C sub push", []Match{{Push, "/abs/sub"}}},
+		{"git push-foo", nil},
+		{"git log --oneline", nil},
+		{"git commit -m x", []Match{{Commit, "/w"}}},
+		{"git -C ../o commit --amend --no-edit", []Match{{Commit, "/o"}}},
+		{"git commit-tree abc", nil},
 	}
 	for _, c := range cases {
-		dir, gate := ShouldGate(c.cmd, "/w")
-		if gate != c.gate || (gate && dir != c.wantDir) {
-			t.Errorf("%q: got %q %v", c.cmd, dir, gate)
+		if got := Classify(c.cmd, "/w"); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %v want %v", c.cmd, got, c.want)
 		}
 	}
 }
@@ -52,7 +55,7 @@ func TestInstallIsIdempotentAndPreservesSettings(t *testing.T) {
 	b, _ := os.ReadFile(p)
 	json.Unmarshal(b, &s)
 	hooks := s["hooks"].(map[string]any)
-	if s["model"] != "x" || hooks["Stop"] == nil || len(hooks["PreToolUse"].([]any)) != 1 {
+	if s["model"] != "x" || hooks["Stop"] == nil || len(hooks["PreToolUse"].([]any)) != 1 || len(hooks["PostToolUse"].([]any)) != 1 {
 		t.Fatalf("settings: %s", b)
 	}
 }

@@ -240,14 +240,30 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	if err := json.NewDecoder(os.Stdin).Decode(&p); err != nil {
 		return 0
 	}
-	dir, gate := hook.ShouldGate(p.ToolInput.Command, p.Cwd)
-	if !gate {
+	ms := hook.Classify(p.ToolInput.Command, p.Cwd)
+	ctx = logx.With(ctx, "event", p.HookEventName)
+	if p.HookEventName == "PostToolUse" {
+		if m, ok := hook.Find(ms, hook.Commit); ok {
+			postCommit(logx.With(ctx, "action", string(m.Action), "dir", m.Dir), cfg, m.Dir)
+		}
 		return 0
 	}
-	if d := app.Gate(ctx, gateSteps(cfg), dir); !d.Allow {
-		os.Stdout.Write(hook.Deny(d.Reason))
+	if m, ok := hook.Find(ms, hook.Push, hook.PRCreate); ok {
+		ctx = logx.With(ctx, "action", string(m.Action), "dir", m.Dir)
+		if d := app.Gate(ctx, gateSteps(cfg), m.Dir); !d.Allow {
+			os.Stdout.Write(hook.Deny(d.Reason))
+		}
 	}
 	return 0
+}
+
+// postCommit starts a background review after Claude commits, unless vouch's git post-commit hook already did.
+func postCommit(ctx context.Context, cfg config.Config, dir string) {
+	if githooks.Covers(ctx, cfg.CallTimeout.Duration, dir, githooks.Dir(cfg.Home)) {
+		slog.InfoContext(ctx, "hook", "outcome", "covered by git hook")
+		return
+	}
+	app.StartBackground(ctx, backgroundSteps(cfg, nil), dir)
 }
 
 func cmdInstallHook(ctx context.Context, cfg config.Config, args []string) int {
