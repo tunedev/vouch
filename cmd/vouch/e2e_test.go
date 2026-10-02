@@ -989,3 +989,31 @@ func TestBackgroundRefreshReReviews(t *testing.T) {
 	}
 	w.waitFor("refreshed review", func() bool { return len(w.reviewDirs()) == 2 && !w.lockHeld() })
 }
+
+func TestGitHooksReviewAfterMerge(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	w.writeRules()
+	w.git(w.checkout, "checkout", "-qb", "side")
+	w.commitUnhooked("side work")
+	w.git(w.checkout, "checkout", "-q", "feat")
+	w.git(w.checkout, "merge", "-q", "side")
+	w.waitFor("post-merge review", func() bool { return len(w.reviewDirs()) == 1 && !w.lockHeld() })
+}
+
+func TestGitHooksSkipPerRefHooks(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.home, "githooks")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "reference-transaction"), []byte("#!/bin/sh\n# vouch-managed\n"), 0o755)
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	for _, n := range []string{"reference-transaction", "post-index-change"} {
+		if w.exists(filepath.Join(dir, n)) {
+			t.Errorf("%s must not be installed: it runs per ref or per index write", n)
+		}
+	}
+}

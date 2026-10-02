@@ -1,10 +1,11 @@
-// Package githooks installs a global git hooks directory that runs vouch on commit and push,
-// and hands every hook on to the repo's own .git/hooks.
+// Package githooks installs a global git hooks directory that runs vouch on commit, merge and push,
+// and hands every other hook on to the repo's own .git/hooks, except the per-ref and per-index-write hooks.
 package githooks
 
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,10 +21,13 @@ const marker = "# vouch-managed"
 var names = []string{
 	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
 	"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
-	"pre-push", "reference-transaction", "post-rewrite", "post-index-change", "sendemail-validate",
+	"pre-push", "post-rewrite", "sendemail-validate",
 	"push-to-checkout", "pre-auto-gc", "pre-receive", "update", "post-receive", "post-update", "proc-receive",
 	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
 }
+
+// skipped hooks fire once per ref or per index write, so a passthrough would slow every fetch and checkout.
+var skipped = []string{"reference-transaction", "post-index-change"}
 
 // passthrough runs the repo's own hook of the same name, with the same arguments and stdin.
 const passthrough = `h="$(git rev-parse --git-common-dir)/hooks/$(basename "$0")"
@@ -45,7 +49,7 @@ feed | "$h" "$@"
 func script(name, vouch string) string {
 	s := "#!/bin/sh\n" + marker + "\n"
 	switch name {
-	case "post-commit":
+	case "post-commit", "post-merge":
 		s += "'" + vouch + "' review --background >/dev/null 2>&1\n"
 	case "pre-push":
 		return s + strings.ReplaceAll(prePush, "%VOUCH%", vouch)
@@ -68,7 +72,7 @@ func PushedRevs(r io.Reader) []string {
 	return revs
 }
 
-// Install writes the hooks into dir and points the global core.hooksPath at it.
+// Install writes the hooks into dir, removes the skipped ones, and points the global core.hooksPath at it.
 // It refuses when core.hooksPath is already set to another directory, and reports whether the config changed.
 func Install(ctx context.Context, timeout time.Duration, dir, vouch string) (bool, error) {
 	out, _ := run.Cmd(ctx, timeout, "", nil, "git", "config", "--global", "--get", "core.hooksPath")
@@ -81,6 +85,11 @@ func Install(ctx context.Context, timeout time.Duration, dir, vouch string) (boo
 	}
 	for _, n := range names {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(script(n, vouch)), 0o755); err != nil {
+			return false, err
+		}
+	}
+	for _, n := range skipped {
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
 	}
