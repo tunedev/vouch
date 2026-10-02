@@ -964,3 +964,18 @@ func TestPrePushGatesThePushedRefs(t *testing.T) {
 		t.Fatalf("the reviewed branch must push: %v\n%s", err, out)
 	}
 }
+
+func TestHookDeniesPushAfterCommitInOneCommand(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	for _, cmd := range []string{"git commit -qam x && git push", "git commit -m x; gh pr create --fill"} {
+		out, _, _ := w.vouch(hookInput(cmd, w.checkout), "hook")
+		if !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "commit and push in separate commands") {
+			t.Fatalf("%q: out %s", cmd, out)
+		}
+	}
+	if out, _, _ := w.vouch(hookInput("git push && git commit -m x", w.checkout), "hook"); out != "" {
+		t.Fatalf("a push before the commit gates the reviewed HEAD: %s", out)
+	}
+}

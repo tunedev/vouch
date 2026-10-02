@@ -99,6 +99,23 @@ func Find(ms []Match, as ...Action) (Match, bool) {
 	return Match{}, false
 }
 
+// PushAfterCommit reports whether a push or PR creation follows a commit in ms, which the gate cannot judge
+// before the command runs because the commit does not exist yet.
+func PushAfterCommit(ms []Match) bool {
+	committed := false
+	for _, m := range ms {
+		switch m.Action {
+		case Commit:
+			committed = true
+		case Push, PRCreate:
+			if committed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // gitSub skips git global options and returns the subcommand and the directory it acts on.
 func gitSub(args []string, dir string) (string, string) {
 	for i := 0; i < len(args); i++ {
