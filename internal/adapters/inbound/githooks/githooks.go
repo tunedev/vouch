@@ -19,7 +19,8 @@ var names = []string{
 	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
 	"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
 	"pre-push", "reference-transaction", "post-rewrite", "post-index-change", "sendemail-validate",
-	"push-to-checkout", "pre-auto-gc",
+	"push-to-checkout", "pre-auto-gc", "pre-receive", "update", "post-receive", "post-update", "proc-receive",
+	"p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
 }
 
 // passthrough runs the repo's own hook of the same name, with the same arguments and stdin.
