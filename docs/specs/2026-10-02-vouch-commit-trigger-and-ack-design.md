@@ -13,12 +13,15 @@ acknowledged the findings.
 | 2 | Commit trigger: global git hooks, Claude `PostToolUse` hook, background review | yes |
 | 3 | `vouch ack`, human-only | yes |
 | 4 | Missing-`gitnexus` error names `gitnexus_bin` | yes |
-| 5 | Reuse the GitNexus index from `indexed_commit` | no: first find out whether `analyze` is already incremental |
-| 6 | Incremental reviews (delta since a reviewed head, findings carried forward) | no: own spec |
-| 7 | Patch-id key (survives rebase onto a newer main) | no: revisit after 1 has been used |
+| 5 | Structured logs namespaced by review | yes |
+| 6 | README rewritten for vouch | yes, with 1 |
+| 7 | Reuse the GitNexus index from `indexed_commit` | no: first find out whether `analyze` is already incremental |
+| 8 | Incremental reviews (delta since a reviewed head, findings carried forward) | no: own spec |
+| 9 | Patch-id key (survives rebase onto a newer main) | no: revisit after 1 has been used |
 
-Build order is 1, 2, 3, 4. Change 2 depends on 1, because the lock and the log are
-named by the key.
+Build order is 5, 1 (with 6), 2, 3, 4. Logging comes first so every later change is
+diagnosable from its first run. Change 2 depends on 1, because the lock and the log
+are named by the key.
 
 ## 1. Review key
 
@@ -146,6 +149,67 @@ The preflight error for a missing `gitnexus` becomes
 `gitnexus not found on PATH: install it (npm i -g gitnexus) or set gitnexus_bin in <home>/config.toml`.
 No search of package-manager bin directories.
 
+## 5. Structured logs
+
+Every vouch process (review, background review, gate, hook, ack, post) writes JSON
+lines with the stdlib `log/slog` JSON handler to one append-only file,
+`~/.vouch/logs/vouch.jsonl`. Each line is self-describing, so `jq` can filter one
+review's whole story out of interleaved runs:
+
+```
+{"time":"...","level":"INFO","msg":"step done","cmd":"review","pid":4121,
+ "repo":"github.com/tunedev/vouch","key":"3f9c1a2b7d0e-a1b2c3d4e5f6","slug":"branch-vouch-engine",
+ "kind":"branch","head_sha":"0cab559...","review_id":"2026-10-02T101500.000-branch-vouch-engine-0cab559",
+ "step":"index","duration_ms":81234}
+```
+
+**Namespacing.** Attributes accumulate as they become known and are carried on the
+`context.Context`, not in structs:
+
+| Known after | Attributes added |
+|---|---|
+| process start | `cmd`, `pid`, `version` |
+| repo identified | `repo` |
+| target resolved | `kind`, `slug`, `head_sha`, `base_sha`, `key` |
+| review started | `review_id`, `reviewer`, `model` |
+
+A small `logx` package provides `logx.With(ctx, attrs...) context.Context` and a
+`slog.Handler` wrapper that adds the context's attributes to every record. The
+composition root installs it with `slog.SetDefault`; code logs with
+`slog.InfoContext(ctx, ...)`. No logger is threaded through ports or step structs.
+
+**What is logged:**
+
+| Where | Level | Event |
+|---|---|---|
+| `RunReview` | INFO | each step start and done, with `step`, `duration_ms`; cache hit or miss |
+| `RunReview` | ERROR | step failure, with `step`, `error`, `class` (`transient` / `fail_fast`) |
+| reviewer retry | WARN | `attempt`, `error` |
+| `run.Cmd` | DEBUG | every external command: `argv`, `dir`, `duration_ms`, `exit` |
+| `run.Cmd` | WARN | non-zero exit or timeout: the above plus the stderr tail (2 KB) |
+| gate | INFO | the gate table row that decided, `allow` |
+| hook | INFO | `event`, matched command kind (`push`, `pr_create`, `commit`, `ack`), `dir`, decision |
+| background | INFO | lock taken, lock held by live PID, stale lock replaced, detached PID |
+
+Human output on stdout and stderr is unchanged; logs never go to the terminal.
+Prompts, diffs and review bodies are not logged (they are archived already). Secrets
+are not logged: argv never carries tokens, since `gh` and the reviewers read their
+own credential stores.
+
+**Background runs** also redirect the detached process's raw stdout and stderr to
+`~/.vouch/logs/<key>.log`, which catches panics and anything written outside slog.
+The `.failed/<key>` marker points at both.
+
+**Config:** `log_level` (default `info`), overridable with `VOUCH_LOG_LEVEL`. No
+rotation: one review is tens of lines; revisit if the file becomes a problem.
+
+## 6. README
+
+Rewrite `README.md` for vouch: what it does, install (`make install`,
+`vouch install-hook`, `vouch install-hook --git`), opting a repo in (`rules.md`), the
+commands, the commit-review-ack-push flow, where the archive and logs live, and two
+`jq` one-liners for reading a review's logs. Remove the prcheck content.
+
 ## Error handling
 
 | Failure | Behaviour |
@@ -169,6 +233,10 @@ Extend the end-to-end suite (`cmd/vouch/e2e_test.go`, throwaway repos, fake CLIs
 - `vouch hook`: `PostToolUse` on `git commit` starts a background review only when
   the git hook does not cover the repo; `PreToolUse` denies `vouch ack`.
 
+- logs: a background review's lines all carry its `key` and `review_id`; a forced
+  reviewer failure logs a step ERROR with `class`; a failing fake command logs the
+  stderr tail.
+
 ## Decisions not taken
 
 - **A Claude `SessionStart` hook that installs per-repo git hooks**: it covers only
@@ -179,5 +247,9 @@ Extend the end-to-end suite (`cmd/vouch/e2e_test.go`, throwaway repos, fake CLIs
   session and has no hook timeout.
 - **Searching pnpm/npm global bin directories for `gitnexus`**: `gitnexus_bin` already
   exists; guessing paths hides misconfiguration.
+- **Logger in ports or step structs**: every signature would grow a logger, and the
+  review attributes are only known mid-run; context attributes keep them out.
+- **Per-review log files only**: interleaved runs (gate during a background review)
+  would need correlating by hand; one stream filtered by `key` does not.
 - **`ack --force` over blockers**: `--refresh` and `gate_severity` already cover the
   false-positive case.
