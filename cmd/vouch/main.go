@@ -61,7 +61,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "vouch: config:", err)
 		return 1
 	}
-	logs, err := logx.Open(cfg.Home, cfg.Level())
+	logs, err := openLogs(cfg.Home, cfg.Level())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vouch: logs:", err)
 		return 1
