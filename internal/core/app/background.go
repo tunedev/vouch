@@ -19,9 +19,9 @@ type BackgroundSteps struct {
 }
 
 // StartBackground starts a detached review of dir's HEAD and reports what it did: "no repo", "not opted in",
-// "snapshot failed", "lookup failed", "reviewed", "running", "start failed" or "started".
-// A snapshot failure is logged and reported without an error.
-func StartBackground(ctx context.Context, s BackgroundSteps, dir string) (string, error) {
+// "snapshot failed", "lookup failed", "reviewed", "running", "start failed" or "started". With refresh it
+// starts one even when HEAD has an archived review. A snapshot failure is logged and reported without an error.
+func StartBackground(ctx context.Context, s BackgroundSteps, dir string, refresh bool) (string, error) {
 	repo, err := s.Repo(ctx, dir)
 	if err != nil {
 		return outcome(ctx, "no repo", nil)
@@ -37,12 +37,14 @@ func StartBackground(ctx context.Context, s BackgroundSteps, dir string) (string
 	}
 	key := snap.Key()
 	ctx = logx.With(ctx, "key", key)
-	_, cached, err := s.Cached(repo, key)
-	if err != nil {
-		return outcome(ctx, "lookup failed", err)
-	}
-	if cached {
-		return outcome(ctx, "reviewed", nil)
+	if !refresh {
+		_, cached, err := s.Cached(repo, key)
+		if err != nil {
+			return outcome(ctx, "lookup failed", err)
+		}
+		if cached {
+			return outcome(ctx, "reviewed", nil)
+		}
 	}
 	started, err := s.Start(ctx, dir, key)
 	switch {
