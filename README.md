@@ -18,15 +18,30 @@ To review on every commit and gate pushes from any terminal:
 vouch install-hook --git   # sets the global core.hooksPath to ~/.vouch/githooks
 ```
 
-`post-commit` starts a background review; `pre-push` runs the gate. Every hook then
-runs the repo's own `.git/hooks/<name>`, so existing per-repo hooks keep working.
-Repos that set their own `core.hooksPath` (husky, lefthook) are not reached.
+`post-commit` and `post-merge` start a background review; `pre-push` gates every branch
+being pushed (tags and deletions pass). Every hook then runs the repo's own
+`.git/hooks/<name>` with the same arguments and stdin, so existing per-repo hooks keep
+working. `reference-transaction` and `post-index-change` are the exception: they fire
+once per ref and per index write, so they are not passed through, and a repo's own copies
+of them do not run under the global hooks path. Repos that set their own
+`core.hooksPath` (husky, lefthook) are not reached.
 
-The Claude Code hooks gate `git push` and `gh pr create` before they run, and start a
-background review after Claude commits in a repo the git hooks do not reach.
+The Claude Code hooks gate `git push` and `gh pr create` on HEAD before they run, deny a
+push that follows a commit in the same command, and start a background review after
+Claude commits in a repo the git hooks do not reach.
 
 Requires `git`, `gh` (logged in), `gitnexus`, and `codex` (logged in) or `claude`.
 A tool outside `PATH` is set in `~/.vouch/config.toml` (for example `gitnexus_bin`).
+
+## Uninstall
+
+```
+git config --global --unset core.hooksPath
+```
+
+and remove the two `vouch hook` entries (PreToolUse, PostToolUse) from
+`~/.claude/settings.json`. While the git hooks are installed, `pre-push` fails closed:
+a missing vouch binary or a broken config refuses every push.
 
 ## Opt a repo in
 
@@ -37,23 +52,33 @@ A repo without `rules.md` is never gated and never reviewed in the background.
 
 ```
 vouch review [target]   review and archive; target: PR number or URL, branch, base...head, local
-vouch review --background   review HEAD in a detached process; returns at once
+  --background          review HEAD in a detached process; returns at once
+  --refresh             review again even when the code has an archived review
+  --reviewer codex|claude, --model <name>   override the config for this run
 vouch post <id>         publish an archived review to its PR
 vouch ack [id]          acknowledge a review's findings; only you, never Claude
-vouch gate              exit 0 if the code at HEAD has a review that passes
+vouch gate              exit 0 if the code at HEAD has a review that passes (acked counts)
+vouch gate --pre-push   the same for each sha in git's pre-push stdin
 vouch list              archived reviews for this repo
 vouch config            resolved config
+vouch install-hook [--git]   add the Claude Code hooks, or with --git the global git hooks
 ```
+
+One review per repo runs at a time; a second waits for the first.
 
 ## How a review is identified
 
 By `<head tree>-<merge-base tree>`, not by commit hash. An amend, squash or message
 edit that leaves the code alone reuses the review; a rebase onto a newer default branch
 does not.
+The merge-base is taken against the checkout's `origin/<default>`. When an opted-in repo
+cannot compute it (no `origin/HEAD` and a default branch other than `main`), the gate
+refuses and suggests `git remote set-head origin --auto`.
 
 ## Commit, review, ack, push
 
-A commit starts a background review. The gate refuses a push while the review is
+A commit or merge starts a background review. The gate allows code identical to the
+default branch, and refuses a push while the review is
 running, if it failed, or if it has findings at or above `gate_severity` (fix those).
 Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you have
 read them; Claude's hook refuses to run `vouch ack` itself, a guardrail for a cooperative agent rather than a security boundary. An ack belongs to the
@@ -67,11 +92,13 @@ review, so it survives an amend that leaves the code unchanged.
 ~/.vouch/repos/<host>/<owner>/<repo>/reviews/<id>/   review.md, review.json, prompt.md, meta.json
 ~/.vouch/logs/vouch.jsonl                            structured logs, one JSON object per line
 ~/.vouch/running/<key>.lock                          flock held while a background review runs; holds pid and start
+~/.vouch/running/<host>__<owner>__<repo>.repo.lock   flock held while any review of the repo runs
 ~/.vouch/failed/<key>                                a failed background review; holds its log path
 ~/.vouch/logs/<key>.log                              raw output of a background review
 ```
 
-Everything one review did, and every warning:
+Everything one review did (its launch, every step after target resolution, and every
+gate decision about it), and every warning:
 
 ```
 jq -c 'select(.key=="<key>")' ~/.vouch/logs/vouch.jsonl

@@ -25,13 +25,16 @@ import (
 const usage = `usage: vouch <command>
 
   review [target]     review a change set and archive it
-  review --background review HEAD in a detached process
+    --background        review HEAD in a detached process and return
+    --refresh           review again even when the code has an archived review
+    --reviewer, --model override the configured reviewer and model
   post <review-id>    publish an archived review to its PR
   ack [review-id]     acknowledge a review's findings (user only)
-  gate                exit 0 if HEAD has a clean review
+  gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
+                      with --pre-push, each sha in git's pre-push stdin
   list                list archived reviews for this repo
   config              print the resolved config
-  hook                PreToolUse hook entrypoint (reads JSON on stdin)
+  hook                Claude Code PreToolUse and PostToolUse entrypoint (reads JSON on stdin)
   install-hook [--git]   add the Claude hooks, or with --git the global git hooks
 `
 
