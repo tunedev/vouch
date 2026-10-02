@@ -329,6 +329,11 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 			"Show them the findings and ask them to run: ! vouch ack"))
 		return 0
 	}
+	if hook.PushAfterCommit(ms) {
+		slog.InfoContext(ctx, "hook", "action", "push after commit", "allow", false)
+		os.Stdout.Write(hook.Deny("vouch: commit and push in separate commands, so the new commit can be reviewed first"))
+		return 0
+	}
 	if m, ok := hook.Find(ms, hook.Push, hook.PRCreate); ok {
 		ctx = logx.With(ctx, "action", string(m.Action), "dir", m.Dir)
 		if d := app.Gate(ctx, gateSteps(cfg), m.Dir, []string{"HEAD"}); !d.Allow {
