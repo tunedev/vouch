@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 
 	"github.com/tunedev/vouch/internal/adapters/inbound/hook"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/config"
 	"github.com/tunedev/vouch/internal/core/app"
+	"github.com/tunedev/vouch/internal/logx"
 )
 
 const usage = `usage: vouch <command>
@@ -26,6 +28,20 @@ const usage = `usage: vouch <command>
   install-hook        add the hook to ~/.claude/settings.json
 `
 
+// version is the VCS revision the binary was built from, when the build recorded one.
+func version() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value[:min(12, len(s.Value))]
+		}
+	}
+	return bi.Main.Version
+}
+
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
@@ -38,7 +54,13 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "vouch: config:", err)
 		return 1
 	}
-	ctx := context.Background()
+	logs, err := logx.Open(cfg.Home, cfg.Level())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vouch: logs:", err)
+		return 1
+	}
+	defer logs.Close()
+	ctx := logx.With(context.Background(), "cmd", args[0], "pid", os.Getpid(), "version", version())
 	switch args[0] {
 	case "config":
 		fmt.Print(cfg.String())

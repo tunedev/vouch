@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,6 +38,7 @@ type Config struct {
 	GateSeverity  string   `toml:"gate_severity"`
 	GateEnabled   bool     `toml:"gate_enabled"`
 	GitNexusBin   string   `toml:"gitnexus_bin"`
+	LogLevel      string   `toml:"log_level"`
 	Home          string   `toml:"-"`
 }
 
@@ -53,6 +55,7 @@ func Defaults() Config {
 		GateSeverity:  "blocker",
 		GateEnabled:   true,
 		GitNexusBin:   "gitnexus",
+		LogLevel:      "info",
 	}
 }
 
@@ -96,6 +99,7 @@ func applyEnv(c *Config, getenv func(string) string) error {
 	strs := map[string]*string{
 		"VOUCH_REVIEWER": &c.Reviewer, "VOUCH_MODEL": &c.Model, "VOUCH_SANDBOX": &c.Sandbox,
 		"VOUCH_GATE_SEVERITY": &c.GateSeverity, "VOUCH_GITNEXUS_BIN": &c.GitNexusBin,
+		"VOUCH_LOG_LEVEL": &c.LogLevel,
 	}
 	for k, p := range strs {
 		if v := getenv(k); v != "" {
@@ -153,7 +157,18 @@ func (c Config) Validate() error {
 	if c.Retries < 0 || c.MaxSymbols < 1 || c.DetectLimit < 1 {
 		errs = append(errs, errors.New("retries must be >= 0; max_symbols and detect_limit >= 1"))
 	}
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(c.LogLevel)); err != nil {
+		errs = append(errs, fmt.Errorf("log_level must be debug|info|warn|error, got %q", c.LogLevel))
+	}
 	return errors.Join(errs...)
+}
+
+// Level is LogLevel as a slog level; Validate has already rejected anything else.
+func (c Config) Level() slog.Level {
+	var lvl slog.Level
+	lvl.UnmarshalText([]byte(c.LogLevel))
+	return lvl
 }
 
 // String renders the resolved config as TOML, with home as a comment.

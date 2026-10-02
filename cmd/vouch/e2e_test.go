@@ -268,6 +268,12 @@ func TestTransientFailureRetriedOnce(t *testing.T) {
 	if code != 0 || w.count("codex.calls") != 2 {
 		t.Fatalf("code %d calls %d: %s", code, w.count("codex.calls"), errOut)
 	}
+	if !w.logHas(func(l map[string]any) bool {
+		s, _ := l["stderr"].(string)
+		return l["cmd"] == "review" && l["msg"] == "exec failed" && strings.Contains(s, "boom")
+	}) {
+		t.Fatalf("the failed codex run must be logged with its stderr: %v", w.logLines())
+	}
 }
 
 func TestMissingRulesFailsWithPath(t *testing.T) {
@@ -420,4 +426,25 @@ func TestInstallHookWritesGlobalSettings(t *testing.T) {
 	if !strings.Contains(out, "already present") || strings.Count(string(b), " hook\"") != 1 {
 		t.Fatalf("out %s settings %s", out, b)
 	}
+}
+
+func (w *world) logLines() []map[string]any {
+	b, _ := os.ReadFile(filepath.Join(w.home, "logs", "vouch.jsonl"))
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(l), &rec) == nil {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+func (w *world) logHas(match func(map[string]any) bool) bool {
+	for _, l := range w.logLines() {
+		if match(l) {
+			return true
+		}
+	}
+	return false
 }
