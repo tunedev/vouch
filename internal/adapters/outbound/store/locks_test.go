@@ -2,40 +2,73 @@ package store
 
 import (
 	"os"
-	"os/exec"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestLockIsExclusiveWhileHolderLives(t *testing.T) {
+func TestLockIsExclusiveWhileHeld(t *testing.T) {
 	s := Store{Home: t.TempDir()}
 	now := time.Now().Truncate(time.Second)
-	if ok, err := s.Lock("k", os.Getpid(), now); !ok || err != nil {
+	f, ok, err := s.Lock("k", now)
+	if !ok || err != nil {
 		t.Fatalf("first lock: %v %v", ok, err)
 	}
-	if ok, _ := s.Lock("k", os.Getpid(), now); ok {
-		t.Fatal("second lock must fail while the holder lives")
+	if _, ok, _ := s.Lock("k", now); ok {
+		t.Fatal("second lock must fail while the first is held")
+	}
+	if err := s.SetLockPID(f, os.Getpid(), now); err != nil {
+		t.Fatal(err)
 	}
 	l, ok := s.Running("k")
 	if !ok || l.PID != os.Getpid() || !l.Started.Equal(now) {
 		t.Fatalf("Running: %+v %v", l, ok)
 	}
-	s.Unlock("k")
+	f.Close()
 	if _, ok := s.Running("k"); ok {
-		t.Fatal("unlocked key still running")
+		t.Fatal("closed lock still running")
 	}
+	g, ok, err := s.Lock("k", now)
+	if !ok || err != nil {
+		t.Fatalf("lock after release: %v %v", ok, err)
+	}
+	g.Close()
 }
 
-func TestLockHeldByDeadPIDIsReplaced(t *testing.T) {
+func TestLockFileWithoutHolderIsNotRunning(t *testing.T) {
 	s := Store{Home: t.TempDir()}
-	dead := exec.Command("true")
-	dead.Run()
-	s.Lock("k", dead.Process.Pid, time.Now())
+	os.MkdirAll(filepath.Join(s.Home, "running"), 0o755)
+	os.WriteFile(s.lockPath("k"), []byte("999999 2020-01-01T00:00:00Z\n"), 0o644)
 	if _, ok := s.Running("k"); ok {
-		t.Fatal("a dead PID must not count as running")
+		t.Fatal("a lock file nobody holds must not count as running")
 	}
-	if ok, err := s.Lock("k", os.Getpid(), time.Now()); !ok || err != nil {
-		t.Fatalf("stale lock must be replaced: %v %v", ok, err)
+	f, ok, err := s.Lock("k", time.Now())
+	if !ok || err != nil {
+		t.Fatalf("stale file must be lockable: %v %v", ok, err)
+	}
+	f.Close()
+}
+
+func TestConcurrentLockHasOneWinner(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if f, ok, _ := s.Lock("k", time.Now()); ok {
+				wins.Add(1)
+				defer f.Close()
+				time.Sleep(200 * time.Millisecond)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("winners: %d", wins.Load())
 	}
 }
 
