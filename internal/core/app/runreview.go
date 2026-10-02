@@ -38,9 +38,15 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 		return review.Review{}, false, fmt.Errorf("resolve target: %w", err)
 	}
 	ctx = logx.With(ctx, "repo", t.Repo.String(), "kind", string(t.Kind), "slug", t.Slug(), "head_sha", t.HeadSHA)
-	if !refresh {
-		if rv, ok, err := cached(ctx, s, t); err != nil || ok {
-			return rv, ok, err
+	key, ok := checkoutKey(ctx, s, t)
+	if ok {
+		ctx = logx.With(ctx, "key", key)
+	}
+	if ok && !refresh {
+		rv, hit, err := s.Cached(t.Repo, key)
+		slog.InfoContext(ctx, "cache lookup", "hit", hit)
+		if err != nil || hit {
+			return rv, hit, err
 		}
 	}
 	rules, err := s.Rules(t.Repo)
@@ -121,15 +127,13 @@ func newMeta(t review.Target, snap review.Snapshot, id, reviewer string, out por
 	}
 }
 
-// cached looks the review up by the key computed in the checkout. A key the checkout cannot compute,
-// such as a PR head that was never fetched locally, is a miss.
-func cached(ctx context.Context, s ReviewSteps, t review.Target) (review.Review, bool, error) {
+// checkoutKey is the review key computed in the checkout. A key the checkout cannot compute, such as for
+// a PR head that was never fetched locally, is reported unavailable, so the archive is not consulted.
+func checkoutKey(ctx context.Context, s ReviewSteps, t review.Target) (string, bool) {
 	snap, err := s.Snapshot(ctx, t.Checkout, t.BaseSHA, t.HeadSHA)
 	if err != nil {
 		slog.WarnContext(ctx, "cache key unavailable", "error", err.Error())
-		return review.Review{}, false, nil
+		return "", false
 	}
-	rv, ok, err := s.Cached(t.Repo, snap.Key())
-	slog.InfoContext(ctx, "cache lookup", "key", snap.Key(), "hit", ok)
-	return rv, ok, err
+	return snap.Key(), true
 }

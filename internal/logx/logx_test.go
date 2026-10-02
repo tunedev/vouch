@@ -53,3 +53,12 @@ func TestWithDoesNotLeakBetweenSiblings(t *testing.T) {
 		t.Errorf("y record carries x: %v", rec)
 	}
 }
+
+func TestWithReplacesACarriedKey(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(NewHandler(&buf, slog.LevelInfo))
+	log.InfoContext(With(With(context.Background(), "key", "k1", "a", 1), "key", "k2"), "m")
+	if rec := decode(t, buf.String()); rec["key"] != "k2" || rec["a"] != float64(1) || strings.Count(buf.String(), `"key"`) != 1 {
+		t.Fatalf("record: %s", buf.String())
+	}
+}
