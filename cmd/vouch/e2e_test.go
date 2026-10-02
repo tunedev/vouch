@@ -274,6 +274,9 @@ func TestTransientFailureRetriedOnce(t *testing.T) {
 	}) {
 		t.Fatalf("the failed codex run must be logged with its stderr: %v", w.logLines())
 	}
+	if !w.logHas(func(l map[string]any) bool { return l["msg"] == "reviewer retry" && l["slug"] == "local-feat" }) {
+		t.Fatal("the retry must be logged under the review")
+	}
 }
 
 func TestMissingRulesFailsWithPath(t *testing.T) {
@@ -447,4 +450,30 @@ func (w *world) logHas(match func(map[string]any) bool) bool {
 		}
 	}
 	return false
+}
+
+func TestReviewStepsLoggedUnderTheReview(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	done := map[string]map[string]any{}
+	for _, l := range w.logLines() {
+		if l["cmd"] == "review" && l["msg"] == "step done" {
+			done[l["step"].(string)] = l
+		}
+	}
+	for _, s := range []string{"resolve", "prepare", "index", "diff", "facts", "review", "parse", "save"} {
+		if done[s] == nil {
+			t.Fatalf("no step done record for %s", s)
+		}
+	}
+	for _, s := range []string{"index", "review", "save"} {
+		l := done[s]
+		if l["repo"] != "github.com/acme/widget" || l["slug"] != "local-feat" || l["head_sha"] == nil {
+			t.Errorf("%s record not namespaced: %v", s, l)
+		}
+	}
+	if id, _ := done["save"]["review_id"].(string); !strings.HasSuffix(w.reviewDirs()[0], id) || id == "" {
+		t.Errorf("save record review_id %q does not match %s", id, w.reviewDirs()[0])
+	}
 }
