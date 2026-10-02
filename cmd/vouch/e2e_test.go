@@ -88,8 +88,13 @@ func (w *world) commit(msg string) string {
 
 func (w *world) vouch(stdin string, args ...string) (string, string, int) {
 	w.t.Helper()
+	return w.vouchIn(w.checkout, stdin, args...)
+}
+
+func (w *world) vouchIn(dir, stdin string, args ...string) (string, string, int) {
+	w.t.Helper()
 	c := exec.Command(bin, args...)
-	c.Dir, c.Env, c.Stdin = w.checkout, w.env, strings.NewReader(stdin)
+	c.Dir, c.Env, c.Stdin = dir, w.env, strings.NewReader(stdin)
 	var out, errb bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errb
 	err := c.Run()
@@ -730,5 +735,43 @@ func TestGitHooksInstallRefusesForeignHooksPath(t *testing.T) {
 	w.git("", "config", "--global", "core.hooksPath", "/elsewhere")
 	if _, errOut, code := w.vouch("", "install-hook", "--git"); code == 0 || !strings.Contains(errOut, "/elsewhere") {
 		t.Fatalf("code %d: %s", code, errOut)
+	}
+	if got := w.git("", "config", "--global", "core.hooksPath"); got != "/elsewhere" {
+		t.Fatalf("core.hooksPath = %q", got)
+	}
+	if w.exists(filepath.Join(w.home, "githooks")) {
+		t.Fatal("a refused install must not create the hooks directory")
+	}
+}
+
+func TestGitHooksPassArgsAndStdinToRepoHookFromLinkedWorktree(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	os.WriteFile(filepath.Join(w.checkout, ".git", "hooks", "pre-push"),
+		[]byte("#!/bin/sh\necho \"$@\" > \"$FAKE_LOGS/pre-push-args\"\ncat > \"$FAKE_LOGS/pre-push-stdin\"\n"), 0o755)
+	w.writeRules()
+
+	wt := filepath.Join(filepath.Dir(w.checkout), "widget-wt")
+	w.git(w.checkout, "worktree", "add", "-q", "-b", "wt", wt)
+	b, _ := os.ReadFile(filepath.Join(wt, "calc.go"))
+	os.WriteFile(filepath.Join(wt, "calc.go"), append(b, []byte("// wt\n")...), 0o644)
+	w.git(wt, "commit", "-qam", "wt work")
+	head := w.git(wt, "rev-parse", "HEAD")
+
+	if _, errOut, code := w.vouchIn(wt, "", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	if out, err := w.gitErr(wt, "push", "-q", "origin", "wt"); err != nil {
+		t.Fatalf("push from worktree: %v\n%s", err, out)
+	}
+	args, _ := os.ReadFile(filepath.Join(w.logs, "pre-push-args"))
+	if !strings.HasPrefix(string(args), "origin ") {
+		t.Fatalf("repo hook args = %q", args)
+	}
+	stdin, _ := os.ReadFile(filepath.Join(w.logs, "pre-push-stdin"))
+	if !strings.HasPrefix(string(stdin), "refs/heads/wt "+head+" ") {
+		t.Fatalf("repo hook stdin = %q", stdin)
 	}
 }
