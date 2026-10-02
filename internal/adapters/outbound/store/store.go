@@ -139,10 +139,11 @@ func (s Store) all(r review.RepoID) ([]review.Review, error) {
 	return out, nil
 }
 
-func (s Store) ForHead(r review.RepoID, head, slug string) (review.Review, bool, error) {
+// ForKey returns the newest valid review of the code identified by key.
+func (s Store) ForKey(r review.RepoID, key string) (review.Review, bool, error) {
 	all, err := s.all(r)
 	for _, rv := range all {
-		if rv.Meta.HeadSHA == head && (slug == "" || rv.Meta.Slug == slug) {
+		if rv.Meta.Key == key {
 			return rv, true, nil
 		}
 	}

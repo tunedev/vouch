@@ -13,7 +13,7 @@ import (
 var repo = review.RepoID{Host: "github.com", Owner: "acme", Name: "widget"}
 
 func rv(id, slug, head string, at time.Time) review.Review {
-	m := review.Meta{ID: id, Repo: repo, Slug: slug, HeadSHA: head, StartedAt: at}
+	m := review.Meta{ID: id, Repo: repo, Slug: slug, HeadSHA: head, Key: "key-" + head, StartedAt: at}
 	r := review.Result{Verdict: "ok"}
 	return review.Review{Meta: m, Result: r, Markdown: review.Render(m, r), Prompt: "p"}
 }
@@ -40,13 +40,12 @@ func TestSaveLoadAndLookups(t *testing.T) {
 		t.Fatal("saving an existing id must fail: reviews are immutable")
 	}
 
-	got, ok, _ := s.ForHead(repo, "bbb", "pr7")
-	if !ok || got.Meta.ID != "r2" {
-		t.Fatalf("ForHead slug: got %v %v", got.Meta.ID, ok)
-	}
-	got, ok, _ = s.ForHead(repo, "bbb", "")
+	got, ok, _ := s.ForKey(repo, "key-bbb")
 	if !ok || got.Meta.ID != "r3" {
-		t.Fatalf("ForHead any: want newest r3, got %v", got.Meta.ID)
+		t.Fatalf("ForKey: want newest r3, got %v %v", got.Meta.ID, ok)
+	}
+	if _, ok, _ := s.ForKey(repo, "key-zzz"); ok {
+		t.Fatal("ForKey matched an unknown key")
 	}
 	got, ok, _ = s.Previous(repo, "pr7", "bbb")
 	if !ok || got.Meta.ID != "r1" {

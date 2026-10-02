@@ -17,10 +17,11 @@ var ErrInvalidOutput = errors.New("reviewer output failed schema validation")
 
 type ReviewSteps struct {
 	Resolve     func(ctx context.Context, cwd, arg string) (review.Target, error)
-	Cached      func(repo review.RepoID, head, slug string) (review.Review, bool, error)
+	Snapshot    func(ctx context.Context, dir, base, head string) (review.Snapshot, error)
+	Cached      func(repo review.RepoID, key string) (review.Review, bool, error)
 	Previous    func(repo review.RepoID, slug, excludeHead string) (review.Review, bool, error)
 	Rules       func(repo review.RepoID) (string, error)
-	Prepare     func(ctx context.Context, t review.Target) (review.Target, string, error) // returns target with base + merge-base, and the mirror dir
+	Prepare     func(ctx context.Context, t review.Target) (review.Target, string, error) // syncs the mirror; returns the target with its default branch, and the mirror dir
 	EnsureIndex func(ctx context.Context, t review.Target, mirror string) error
 	Facts       func(ctx context.Context, t review.Target, mirror string) string
 	Diff        func(ctx context.Context, t review.Target, mirror string) (string, error)
@@ -38,9 +39,7 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 	}
 	ctx = logx.With(ctx, "repo", t.Repo.String(), "kind", string(t.Kind), "slug", t.Slug(), "head_sha", t.HeadSHA)
 	if !refresh {
-		rv, ok, err := s.Cached(t.Repo, t.HeadSHA, t.Slug())
-		slog.InfoContext(ctx, "cache lookup", "hit", ok)
-		if err != nil || ok {
+		if rv, ok, err := cached(ctx, s, t); err != nil || ok {
 			return rv, ok, err
 		}
 	}
@@ -52,7 +51,12 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 	if err := step(ctx, "prepare", func() (err error) { t, mirror, err = s.Prepare(ctx, t); return }); err != nil {
 		return review.Review{}, false, fmt.Errorf("prepare mirror: %w", err)
 	}
-	ctx = logx.With(ctx, "base_sha", t.BaseSHA, "merge_base", t.MergeBase)
+	var snap review.Snapshot
+	if err := step(ctx, "snapshot", func() (err error) { snap, err = s.Snapshot(ctx, mirror, t.BaseSHA, t.HeadSHA); return }); err != nil {
+		return review.Review{}, false, fmt.Errorf("snapshot: %w", err)
+	}
+	t.MergeBase = snap.MergeBase
+	ctx = logx.With(ctx, "base_sha", t.BaseSHA, "merge_base", t.MergeBase, "key", snap.Key())
 	if err := step(ctx, "index", func() error { return s.EnsureIndex(ctx, t, mirror) }); err != nil {
 		return review.Review{}, false, fmt.Errorf("index: %w", err)
 	}
@@ -73,7 +77,7 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 	}); err != nil {
 		return review.Review{}, false, err
 	}
-	meta := newMeta(t, id, s.Reviewer.Name(), out, started, s.Now())
+	meta := newMeta(t, snap, id, s.Reviewer.Name(), out, started, s.Now())
 	var result review.Result
 	if err := step(ctx, "parse", func() (err error) { result, err = review.ParseResult(out.Raw); return }); err != nil {
 		dir, saveErr := s.SaveInvalid(meta, prompt, out.Raw)
@@ -107,11 +111,25 @@ func reviewWithRetry(ctx context.Context, s ReviewSteps, req ports.ReviewRequest
 	return ports.ReviewOutput{}, fmt.Errorf("reviewer failed after %d attempt(s): %w", s.Retries+1, err)
 }
 
-func newMeta(t review.Target, id, reviewer string, out ports.ReviewOutput, started, finished time.Time) review.Meta {
+func newMeta(t review.Target, snap review.Snapshot, id, reviewer string, out ports.ReviewOutput, started, finished time.Time) review.Meta {
 	return review.Meta{
 		ID: id, Repo: t.Repo, Kind: t.Kind, Label: t.Label, Slug: t.Slug(),
 		PR: t.PR, BaseSHA: t.BaseSHA, HeadSHA: t.HeadSHA, MergeBase: t.MergeBase,
+		Key: snap.Key(), HeadTree: snap.HeadTree, BaseTree: snap.BaseTree,
 		Reviewer: reviewer, ReviewerVersion: out.Version, Model: out.Model,
 		StartedAt: started, DurationMS: finished.Sub(started).Milliseconds(),
 	}
+}
+
+// cached looks the review up by the key computed in the checkout. A key the checkout cannot compute,
+// such as a PR head that was never fetched locally, is a miss.
+func cached(ctx context.Context, s ReviewSteps, t review.Target) (review.Review, bool, error) {
+	snap, err := s.Snapshot(ctx, t.Checkout, t.BaseSHA, t.HeadSHA)
+	if err != nil {
+		slog.WarnContext(ctx, "cache key unavailable", "error", err.Error())
+		return review.Review{}, false, nil
+	}
+	rv, ok, err := s.Cached(t.Repo, snap.Key())
+	slog.InfoContext(ctx, "cache lookup", "key", snap.Key(), "hit", ok)
+	return rv, ok, err
 }

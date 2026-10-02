@@ -12,6 +12,9 @@ type Meta struct {
 	BaseSHA         string    `json:"base_sha"`
 	HeadSHA         string    `json:"head_sha"`
 	MergeBase       string    `json:"merge_base"`
+	Key             string    `json:"key"`
+	HeadTree        string    `json:"head_tree"`
+	BaseTree        string    `json:"base_tree"`
 	Reviewer        string    `json:"reviewer"`
 	ReviewerVersion string    `json:"reviewer_version"`
 	Model           string    `json:"model"`

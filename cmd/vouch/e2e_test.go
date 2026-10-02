@@ -166,7 +166,7 @@ func TestReviewLocalArchivesEverything(t *testing.T) {
 			t.Errorf("missing %s", f)
 		}
 	}
-	if m := w.meta(dirs[0]); m["head_sha"] != head || m["kind"] != "local" || m["merge_base"] == "" {
+	if m := w.meta(dirs[0]); m["head_sha"] != head || m["kind"] != "local" || m["merge_base"] == "" || m["key"] != w.key() {
 		t.Errorf("meta: %v", m)
 	}
 	prompt, _ := os.ReadFile(filepath.Join(w.logs, "codex.prompt"))
@@ -475,5 +475,52 @@ func TestReviewStepsLoggedUnderTheReview(t *testing.T) {
 	}
 	if id, _ := done["save"]["review_id"].(string); !strings.HasSuffix(w.reviewDirs()[0], id) || id == "" {
 		t.Errorf("save record review_id %q does not match %s", id, w.reviewDirs()[0])
+	}
+}
+
+// key is the review key of the checkout's HEAD against origin/main.
+func (w *world) key() string {
+	mb := w.git(w.checkout, "merge-base", "origin/main", "HEAD")
+	return w.git(w.checkout, "rev-parse", "HEAD^{tree}")[:12] + "-" + w.git(w.checkout, "rev-parse", mb+"^{tree}")[:12]
+}
+
+func TestMessageOnlyAmendReusesReview(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	w.git(w.checkout, "commit", "-q", "--amend", "-m", "reworded")
+	_, errOut, code := w.vouch("", "review")
+	if code != 0 || w.count("codex.calls") != 1 || !strings.Contains(errOut, "archived review") {
+		t.Fatalf("amend must hit the cache: code %d calls %d %s", code, w.count("codex.calls"), errOut)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("gate after amend: %d %s", code, errOut)
+	}
+	w.commit("real change")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "no review for "+w.key()) {
+		t.Fatalf("gate after code change: %d %s", code, errOut)
+	}
+}
+
+func TestReviewPRWhoseHeadIsNotLocal(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	other := filepath.Join(t.TempDir(), "other")
+	w.git("", "clone", "-q", w.origin, other)
+	os.WriteFile(filepath.Join(other, "calc.go"), []byte("package calc\n\n// remote only\n"), 0o644)
+	w.git(other, "commit", "-qam", "remote only")
+	head := w.git(other, "rev-parse", "HEAD")
+	w.git(other, "push", "-q", "origin", "HEAD:refs/pull/8/head")
+	w.setPR(`{"number":8,"title":"t","body":"","url":"u","headRefOid":"` + head + `","baseRefOid":"` + w.git(w.checkout, "rev-parse", "main") + `"}`)
+
+	_, errOut, code := w.vouch("", "review", "8")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if m := w.meta(w.reviewDirs()[0]); m["key"] == "" || m["head_sha"] != head {
+		t.Fatalf("meta %v", m)
+	}
+	if !w.logHas(func(l map[string]any) bool { return l["msg"] == "cache key unavailable" }) {
+		t.Fatal("an uncomputable local key must be logged as a cache miss")
 	}
 }
