@@ -49,7 +49,7 @@ func AllowedSignersLine(pub string) string {
 // Ready reports whether the signer has been set up on this machine.
 func (s Signer) Ready() error {
 	if _, err := os.Stat(filepath.Join(s.Dir, "signing_key.pub")); err != nil {
-		return fmt.Errorf("the ack signer is not set up (%s): run: sudo vouch setup-signer", s.Dir)
+		return fmt.Errorf("the ack signer is not set up (%s): run: sudo /usr/local/bin/vouch setup-signer", s.Dir)
 	}
 	return nil
 }

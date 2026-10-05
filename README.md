@@ -88,10 +88,12 @@ review, so it survives an amend that leaves the code unchanged.
 
 By default an ack is `ack.json` beside the review, and Claude's hook refusing `vouch ack`
 is a guardrail. A repo can opt in to signed acks, where an ack is a signature only you
-can make:
+can make. Setup runs as root, so it only runs from a root-owned vouch; `make install-root`
+builds and installs that copy.
 
 ```
-sudo vouch setup-signer   # once per machine: vouchack user, key, sudoers rule
+make install-root         # root-owned copy at /usr/local/bin/vouch
+sudo /usr/local/bin/vouch setup-signer   # once per machine: vouchack user, key, sudoers rule
 vouch secure              # in the repo: switch it to signed acks
 ```
 
@@ -105,10 +107,10 @@ boundary.
 Rotating the key (also the response to a suspected compromise):
 
 ```
-sudo vouch setup-signer --rotate
+sudo /usr/local/bin/vouch setup-signer --rotate
 ```
 
-The old public key is kept as `/var/lib/vouch/signing_key.pub.<date>`. Acks signed with
+Every old public key is kept as `/var/lib/vouch/signing_key.pub.<YYYYMMDDTHHMMSS>`. Acks signed with
 the old key stop verifying; ack open work again.
 
 ## Where things live

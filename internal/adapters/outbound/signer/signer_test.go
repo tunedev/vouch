@@ -102,7 +102,7 @@ func TestSignRunsTheConfiguredCommand(t *testing.T) {
 }
 
 func TestReadyNamesSetup(t *testing.T) {
-	if err := (Signer{Dir: t.TempDir()}).Ready(); err == nil || !strings.Contains(err.Error(), "sudo vouch setup-signer") {
+	if err := (Signer{Dir: t.TempDir()}).Ready(); err == nil || !strings.Contains(err.Error(), "sudo /usr/local/bin/vouch setup-signer") {
 		t.Fatalf("got %v", err)
 	}
 }

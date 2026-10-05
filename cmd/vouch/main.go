@@ -32,8 +32,8 @@ const usage = `usage: vouch <command>
     --reviewer, --model override the configured reviewer and model
   post <review-id>    publish an archived review to its PR
   ack [review-id]     acknowledge a review's findings (user only)
-  setup-signer [--rotate]   (root) create the ack signer, or replace its key
-  secure              switch this repo to signed acks (needs: sudo vouch setup-signer)
+  setup-signer [--rotate]   (root, from /usr/local/bin) create the ack signer, or replace its key
+  secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
   list                list archived reviews for this repo
@@ -437,7 +437,7 @@ func cmdSetupSigner(args []string) int {
 	}
 	person := os.Getenv("SUDO_USER")
 	if person == "" {
-		fmt.Fprintln(os.Stderr, "vouch: run it through sudo: sudo vouch setup-signer")
+		fmt.Fprintln(os.Stderr, "vouch: run it through sudo: sudo /usr/local/bin/vouch setup-signer")
 		return 1
 	}
 	self, err := os.Executable()
