@@ -7,15 +7,23 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"unsafe"
 
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/core/app"
 )
 
-// terminal reports whether a person can answer on stdin.
+// terminal reports whether stdin and stdout are both terminals, so a person can see and answer.
 func terminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return isatty(os.Stdin) && isatty(os.Stdout)
+}
+
+// isatty reports whether f is a terminal: the TCGETS ioctl succeeds only on one.
+func isatty(f *os.File) bool {
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&t)))
+	return errno == 0
 }
 
 // draftApprove shows a fresh draft and asks the person to activate it; without a terminal and an editor
