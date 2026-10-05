@@ -35,9 +35,15 @@ func SignStatement(ctx context.Context, dir string, in io.Reader, timeout time.D
 	if err := os.WriteFile(base+".json", body, 0o644); err != nil {
 		return nil, err
 	}
+	if err := os.Chmod(base+".json", 0o644); err != nil {
+		return nil, err
+	}
 	if _, err := run.Cmd(ctx, timeout, "", nil, "ssh-keygen", "-q", "-Y", "sign", "-f", filepath.Join(dir, "signing_key"),
 		"-n", Namespace, base+".json"); err != nil {
 		os.Remove(base + ".json")
+		return nil, err
+	}
+	if err := os.Chmod(base+".json.sig", 0o644); err != nil {
 		return nil, err
 	}
 	return os.ReadFile(base + ".json.sig")

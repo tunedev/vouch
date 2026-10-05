@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/tunedev/vouch/internal/run"
@@ -32,6 +34,15 @@ func Setup(ctx context.Context, person, self string, rotate bool, now time.Time)
 	if os.Geteuid() != 0 {
 		return "", errors.New("setup-signer must run as root: sudo vouch setup-signer")
 	}
+	if err := validPerson(person); err != nil {
+		return "", err
+	}
+	if err := rootOwned(self); err != nil {
+		return "", err
+	}
+	if err := rootOwned(filepath.Dir(self)); err != nil {
+		return "", err
+	}
 	steps := []func() error{
 		func() error { return ensureUser(ctx) },
 		func() error { return ensureDirs() },
@@ -49,7 +60,42 @@ func Setup(ctx context.Context, person, self string, rotate bool, now time.Time)
 		return "", err
 	}
 	line := AllowedSignersLine(string(pub))
-	return line, os.WriteFile(filepath.Join(DefaultDir, "allowed_signers"), []byte(line), 0o644)
+	return line, writeMode(filepath.Join(DefaultDir, "allowed_signers"), []byte(line), 0o644)
+}
+
+const installHint = "build from a clean checkout, then `sudo install -o root -g root -m 0755 bin/vouch /usr/local/bin/vouch` and run `sudo /usr/local/bin/vouch setup-signer`"
+
+var personShape = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
+
+func validPerson(person string) error {
+	if !personShape.MatchString(person) {
+		return fmt.Errorf("invalid user name %q", person)
+	}
+	if _, err := user.Lookup(person); err != nil {
+		return fmt.Errorf("unknown user %q: %w", person, err)
+	}
+	return nil
+}
+
+// rootOwned fails unless path is owned by root and not writable by group or others.
+func rootOwned(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s must be owned by root and not group or world writable: %s", path, installHint)
+	}
+	return nil
+}
+
+// writeMode writes data and pins the mode regardless of umask.
+func writeMode(path string, data []byte, mode os.FileMode) error {
+	if err := os.WriteFile(path, data, mode); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
 }
 
 func ensureUser(ctx context.Context) error {
@@ -85,6 +131,9 @@ func ensureDirs() error {
 		if err := os.Chown(d, uid, gid); err != nil {
 			return err
 		}
+		if err := os.Chmod(d, 0o755); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -92,11 +141,14 @@ func ensureDirs() error {
 func ensureKey(ctx context.Context, rotate bool, now time.Time) error {
 	key := filepath.Join(DefaultDir, "signing_key")
 	if _, err := os.Stat(key); err == nil {
-		if !rotate {
+		_, pubErr := os.Stat(key + ".pub")
+		if !rotate && pubErr == nil {
 			return nil
 		}
-		if err := os.Rename(key+".pub", key+".pub."+now.Format("20060102")); err != nil {
-			return err
+		if pubErr == nil {
+			if err := os.Rename(key+".pub", key+".pub."+now.Format("20060102T150405")); err != nil {
+				return err
+			}
 		}
 		if err := os.Remove(key); err != nil {
 			return err
@@ -136,12 +188,15 @@ func installBin(self string) error {
 	if err := dst.Close(); err != nil {
 		return err
 	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return err
+	}
 	return os.Rename(tmp, SignerBin)
 }
 
 func installSudoers(ctx context.Context, person string) error {
 	tmp := SudoersPath + ".new"
-	if err := os.WriteFile(tmp, []byte(Sudoers(person)), 0o440); err != nil {
+	if err := writeMode(tmp, []byte(Sudoers(person)), 0o440); err != nil {
 		return err
 	}
 	if _, err := run.Cmd(ctx, time.Minute, "", nil, "visudo", "-cf", tmp); err != nil {

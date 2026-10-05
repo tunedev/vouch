@@ -1063,7 +1063,7 @@ func TestSecureWithoutSignerFails(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()
 	w.env = append(w.env, "VOUCH_SIGNER_DIR="+filepath.Join(t.TempDir(), "absent"))
-	if _, errOut, code := w.vouch("", "secure"); code != 1 || !strings.Contains(errOut, "sudo vouch setup-signer") {
+	if _, errOut, code := w.vouch("", "secure"); code != 1 || !strings.Contains(errOut, "sudo /usr/local/bin/vouch setup-signer") {
 		t.Fatalf("%d %s", code, errOut)
 	}
 	if b, _ := os.ReadFile(filepath.Join(w.home, "repos", "github.com", "acme", "widget", "repo.toml")); strings.Contains(string(b), "signed") {
