@@ -32,7 +32,7 @@ func Sudoers(person string) string {
 // the allowed_signers line. It is idempotent; with rotate it keeps the old public key and makes a new pair.
 func Setup(ctx context.Context, person, self string, rotate bool, now time.Time) (string, error) {
 	if os.Geteuid() != 0 {
-		return "", errors.New("setup-signer must run as root: sudo vouch setup-signer")
+		return "", errors.New("setup-signer must run as root: sudo /usr/local/bin/vouch setup-signer")
 	}
 	if err := validPerson(person); err != nil {
 		return "", err
@@ -55,7 +55,11 @@ func Setup(ctx context.Context, person, self string, rotate bool, now time.Time)
 			return "", err
 		}
 	}
-	pub, err := os.ReadFile(filepath.Join(DefaultDir, "signing_key.pub"))
+	pubPath := filepath.Join(DefaultDir, "signing_key.pub")
+	if err := os.Chmod(pubPath, 0o644); err != nil {
+		return "", err
+	}
+	pub, err := os.ReadFile(pubPath)
 	if err != nil {
 		return "", err
 	}
@@ -169,6 +173,9 @@ func ensureKey(ctx context.Context, rotate bool, now time.Time) error {
 
 func installBin(self string) error {
 	if err := os.MkdirAll(filepath.Dir(SignerBin), 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(filepath.Dir(SignerBin), 0o755); err != nil {
 		return err
 	}
 	src, err := os.Open(self)
