@@ -92,17 +92,25 @@ can make. Setup runs as root, so it only runs from a root-owned vouch; `make ins
 builds and installs that copy.
 
 ```
-make install-root         # root-owned copy at /usr/local/bin/vouch
+make install install-root   # your copy, plus a root-owned copy at /usr/local/bin/vouch
 sudo /usr/local/bin/vouch setup-signer   # once per machine: vouchack user, key, sudoers rule
 vouch secure              # in the repo: switch it to signed acks
 ```
 
-In a signed repo `vouch ack` asks for your sudo password and signs with a key only the
-`vouchack` user can read; the gate accepts only verified signatures and ignores
-`ack.json`. Acks are refused while findings at or above `gate_severity` remain, and
-clean reviews are signed too. Run `vouch ack` in your own terminal: it needs a password
-prompt. The local gate is still an early warning; the merge gate on the forge is the
-boundary.
+Rerun `sudo /usr/local/bin/vouch setup-signer` after upgrading vouch: it refreshes the
+signer's copy of the binary.
+
+In a signed repo `vouch ack` shows the findings, then asks for your sudo password and
+signs with a key only the `vouchack` user can read. Acks are refused while findings at
+or above `gate_severity` remain. Run `vouch ack` in your own terminal: it needs a
+password prompt. The local gate needs a verified signature for a review with findings,
+and ignores `ack.json`; a clean review still passes locally without one. Sign clean
+reviews too: the forge check needs a signature for every review.
+
+The local gate is an early warning, not a boundary. You can bypass it by flipping `mode`
+in `repo.toml`, setting `VOUCH_SIGNER_DIR` or `VOUCH_SIGNER_CMD`, running
+`git push --no-verify`, or through your own `NOPASSWD` or cached sudo. The forge check
+(Plan B) is the boundary.
 
 Rotating the key (also the response to a suspected compromise):
 
