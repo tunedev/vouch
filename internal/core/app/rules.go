@@ -30,6 +30,8 @@ type Proposal struct {
 type RulesSteps struct {
 	Repo       func(ctx context.Context, dir string) (review.RepoID, error)
 	Rules      func(repo review.RepoID) (string, error)
+	Draft      func(repo review.RepoID) (string, bool, error)
+	DraftPath  func(repo review.RepoID) string
 	Prepare    func(ctx context.Context, dir string, repo review.RepoID) (string, error)
 	Docs       func(ctx context.Context, mirror string) string
 	Reviewer   ports.Reviewer
@@ -41,7 +43,7 @@ type RulesSteps struct {
 }
 
 // DraftRules has the reviewer draft rules.md (init) or change it (amend), writes the draft, and activates it
-// only when Approve says so. It reports whether the draft was activated.
+// only when Approve says so. It refuses while a draft is pending. It reports whether the draft was activated.
 func DraftRules(ctx context.Context, s RulesSteps, dir string, mode RulesMode, intent string) (Proposal, bool, error) {
 	repo, err := s.Repo(ctx, dir)
 	if err != nil {
@@ -58,6 +60,11 @@ func DraftRules(ctx context.Context, s RulesSteps, dir string, mode RulesMode, i
 		return Proposal{}, false, fmt.Errorf("%s already has rules: change them with vouch rules amend", repo)
 	case mode == AmendRules && !hasRules:
 		return Proposal{}, false, fmt.Errorf("%s has no rules yet: draft them with vouch init", repo)
+	}
+	if _, pending, err := s.Draft(repo); err != nil {
+		return Proposal{}, false, err
+	} else if pending {
+		return Proposal{}, false, fmt.Errorf("a draft is pending at %s: review it with vouch rules accept, or delete it to start over", s.DraftPath(repo))
 	}
 	var mirror string
 	if err := step(ctx, "prepare", func() (err error) { mirror, err = s.Prepare(ctx, dir, repo); return }); err != nil {

@@ -308,8 +308,10 @@ func rulesSteps(cfg config.Config) app.RulesSteps {
 	st := store.Store{Home: cfg.Home}
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	return app.RulesSteps{
-		Repo:  checkoutRepo(g),
-		Rules: st.Rules,
+		Repo:      checkoutRepo(g),
+		Rules:     st.Rules,
+		Draft:     st.Draft,
+		DraftPath: st.DraftPath,
 		Prepare: func(ctx context.Context, dir string, repo review.RepoID) (string, error) {
 			root, err := g.Toplevel(ctx, dir)
 			if err != nil {

@@ -1302,6 +1302,7 @@ func TestAmendOnTerminal(t *testing.T) {
 	if !w.exists(w.rulesPath() + ".draft") {
 		t.Fatal("the draft must stay after n")
 	}
+	os.Remove(w.rulesPath() + ".draft")
 	if out, code := w.onTerminal("y\n", "rules", "amend", "accept canaried base rollouts that cite qa1 results"); code != 0 {
 		t.Fatalf("y: %d %s", code, out)
 	}
@@ -1387,5 +1388,21 @@ func TestAcceptOnDevNullRequiresTerminal(t *testing.T) {
 	}
 	if w.exists(w.rulesPath()) {
 		t.Fatal("accept on /dev/null activated rules")
+	}
+}
+
+func TestSecondInitRefusesPendingDraft(t *testing.T) {
+	w := newWorld(t)
+	w.setCodexOutput(rulesDraft)
+	w.vouch("", "init")
+	before, _ := os.ReadFile(w.rulesPath() + ".draft")
+	w.setCodexOutput(`{"markdown":"# Replaced\n","summary":"replaced"}`)
+	_, errOut, code := w.vouch("", "init")
+	want := "a draft is pending at " + w.rulesPath() + ".draft: review it with vouch rules accept, or delete it to start over"
+	if code != 1 || !strings.Contains(errOut, want) {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if after, _ := os.ReadFile(w.rulesPath() + ".draft"); string(after) != string(before) {
+		t.Fatalf("the pending draft changed:\n%s", after)
 	}
 }
