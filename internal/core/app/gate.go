@@ -125,15 +125,15 @@ func judge(rv review.Review, min review.Severity, acked, signed bool) Decision {
 	}
 	return Decision{Rule: "unacked", Reason: listFindings(
 		fmt.Sprintf("vouch: review %s has %d finding(s) nobody has acknowledged:\n", rv.Meta.ID, len(rv.Result.Findings)), rv.Result.Findings) +
-		"Show these findings to the user. Only the user can acknowledge them, by running " + ackCommand(signed)}
+		"Show these findings to the user. Only the user can acknowledge them, by running" + ackCommand(signed)}
 }
 
 // ackCommand names how the user acks: a signed ack needs a password prompt, so it cannot run through Claude Code's "!".
 func ackCommand(signed bool) string {
 	if signed {
-		return "in their terminal: vouch ack"
+		return " in their terminal: vouch ack"
 	}
-	return "vouch ack (in Claude Code: ! vouch ack)"
+	return ": vouch ack (in Claude Code: ! vouch ack)"
 }
 
 func listFindings(head string, fs []review.Finding) string {

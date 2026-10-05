@@ -59,7 +59,7 @@ func TestGateNeedsAckForNonBlockingFindings(t *testing.T) {
 	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
 		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}}
 	d := Gate(context.Background(), gateWith(rv, true), "", head)
-	for _, want := range []string{"meh", "Only the user can acknowledge", "by running vouch ack (in Claude Code: ! vouch ack)"} {
+	for _, want := range []string{"meh", "Only the user can acknowledge", "Show these findings to the user. Only the user can acknowledge them, by running: vouch ack (in Claude Code: ! vouch ack)"} {
 		if d.Allow || d.Rule != "unacked" || !strings.Contains(d.Reason, want) {
 			t.Errorf("unacked: missing %q: %+v", want, d)
 		}
