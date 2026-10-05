@@ -56,6 +56,15 @@ Nothing gates until you activate the draft. The rules live at
 `~/.vouch/repos/<host>/<owner>/<repo>/rules.md`; `vouch rules edit` opens them.
 A repo without `rules.md` is never gated and never reviewed in the background.
 
+To change a rule, say what you want and review the proposed diff:
+
+```
+vouch rules amend "accept a base rollout commit that cites a merged qa1 canary with observed results"
+```
+
+Claude may run `vouch init` and `vouch rules amend`, which only produce drafts; its hook
+refuses `vouch rules accept`, which is yours to run.
+
 ## Commands
 
 ```
