@@ -33,7 +33,7 @@ func TestSetupRefusesWithoutRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	if _, err := Setup(context.Background(), "nobody", "/bin/true", false, time.Now()); err == nil || !strings.Contains(err.Error(), "sudo") {
+	if _, err := Setup(context.Background(), "nobody", "/bin/true", false, time.Now()); err == nil || !strings.Contains(err.Error(), "sudo /usr/local/bin/vouch setup-signer") {
 		t.Fatalf("got %v", err)
 	}
 }
