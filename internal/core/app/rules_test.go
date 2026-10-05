@@ -25,6 +25,7 @@ var widget = review.RepoID{Host: "github.com", Owner: "acme", Name: "widget"}
 
 type rulesWorld struct {
 	rules, draft, raw string
+	pending           string
 	activated         bool
 	approve           bool
 	rev               *fakeReviewer
@@ -39,6 +40,8 @@ func (w *rulesWorld) steps() RulesSteps {
 			}
 			return w.rules, nil
 		},
+		Draft:      func(review.RepoID) (string, bool, error) { return w.pending, w.pending != "", nil },
+		DraftPath:  func(review.RepoID) string { return "/d" },
 		Prepare:    func(context.Context, string, review.RepoID) (string, error) { return "/mirror", nil },
 		Docs:       func(context.Context, string) string { return "## CLAUDE.md\nUse ports.\n" },
 		Reviewer:   w.rev,
@@ -79,6 +82,20 @@ func TestInitRefusesExistingRulesAndAmendRefusesMissing(t *testing.T) {
 	w.rules = ""
 	if _, _, err := DraftRules(context.Background(), w.steps(), "", AmendRules, "x"); err == nil || !strings.Contains(err.Error(), "vouch init") {
 		t.Fatalf("amend without rules: %v", err)
+	}
+}
+
+func TestPendingDraftIsNeverReplaced(t *testing.T) {
+	for _, mode := range []RulesMode{InitRules, AmendRules} {
+		w := &rulesWorld{pending: "# pending\n", rev: &fakeReviewer{raw: goodDraft}, approve: true}
+		if mode == AmendRules {
+			w.rules = "# old\n"
+		}
+		_, ok, err := DraftRules(context.Background(), w.steps(), "", mode, "x")
+		want := "a draft is pending at /d: review it with vouch rules accept, or delete it to start over"
+		if err == nil || err.Error() != want || ok || w.draft != "" || w.rev.prompt != "" || w.activated {
+			t.Fatalf("%s: ok %v err %v draft %q", mode, ok, err, w.draft)
+		}
 	}
 }
 
