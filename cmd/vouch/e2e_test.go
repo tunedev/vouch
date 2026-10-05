@@ -1235,11 +1235,13 @@ func TestAcceptOnTerminal(t *testing.T) {
 	w := newWorld(t)
 	w.setCodexOutput(rulesDraft)
 	w.vouch("", "init")
-	if _, code := w.onTerminal("", "rules", "accept"); code != 0 || w.exists(w.rulesPath()) {
-		t.Fatalf("EOF must not activate: code %d", code)
+	kept := "vouch: draft kept at " + w.rulesPath() + ".draft; activate it later with: vouch rules accept"
+	if out, code := w.onTerminal("", "rules", "accept"); code != 0 || w.exists(w.rulesPath()) || !strings.Contains(out, kept) {
+		t.Fatalf("EOF must not activate and must say where the draft is: code %d\n%s", code, out)
 	}
-	if out, code := w.onTerminal("y\n", "rules", "accept"); code != 0 || !w.exists(w.rulesPath()) {
-		t.Fatalf("y must activate: %d %s", code, out)
+	out, code := w.onTerminal("y\n", "rules", "accept")
+	if code != 0 || !w.exists(w.rulesPath()) || !strings.Contains(out, "vouch: rules activated; run vouch review --refresh to review HEAD under them") {
+		t.Fatalf("y must activate and point at --refresh: %d %s", code, out)
 	}
 	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "no review") {
 		t.Fatalf("accepted rules must opt the repo in: %d %s", code, errOut)

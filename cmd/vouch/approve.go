@@ -41,7 +41,7 @@ func draftApprove(st store.Store) func(context.Context, app.Proposal) (bool, err
 		if err := runEditor(p.DraftPath); err != nil {
 			return false, err
 		}
-		return ask("Activate these rules? [y/N] "), nil
+		return activate(p.DraftPath), nil
 	}
 }
 
@@ -56,7 +56,7 @@ func acceptApprove(st store.Store) func(context.Context, app.Proposal) (bool, er
 		} else {
 			fmt.Print(p.Draft.Markdown)
 		}
-		return ask("Activate these rules? [y/N] "), nil
+		return activate(st.DraftPath(p.Repo)), nil
 	}
 }
 
@@ -65,6 +65,15 @@ func runEditor(path string) error {
 	c := exec.Command("sh", "-c", `$EDITOR "$1"`, "sh", path)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
+}
+
+// activate asks whether to activate the draft at path; on any answer but y it says where the draft stays.
+func activate(path string) bool {
+	if ask("Activate these rules? [y/N] ") {
+		return true
+	}
+	fmt.Printf("vouch: draft kept at %s; activate it later with: vouch rules accept\n", path)
+	return false
 }
 
 // ask prints question and reports whether the answer is y.
