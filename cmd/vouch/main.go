@@ -351,7 +351,7 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	if m, ok := hook.Find(ms, hook.AckAction); ok {
 		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
 		os.Stdout.Write(hook.Deny("vouch: only the user can acknowledge review findings. " +
-			"Show them the findings and ask them to run: ! vouch ack"))
+			"Show them the findings and ask them to run" + app.AckCommand(repoMode(ctx, cfg, m.Dir))))
 		return 0
 	}
 	if hook.PushAfterCommit(ms) {

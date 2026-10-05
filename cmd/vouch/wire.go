@@ -226,6 +226,15 @@ func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir, rev string) (re
 	}
 }
 
+// repoMode is the ack mode of the repo containing dir; a dir with no resolvable repo is Standard.
+func repoMode(ctx context.Context, cfg config.Config, dir string) review.Mode {
+	repo, err := checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, dir)
+	if err != nil {
+		return review.Standard
+	}
+	return store.Store{Home: cfg.Home}.Mode(repo)
+}
+
 func optedIn(st store.Store) func(review.RepoID) bool {
 	return func(r review.RepoID) bool {
 		_, err := st.Rules(r)

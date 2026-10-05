@@ -1146,3 +1146,23 @@ func TestStandardRepoUnchanged(t *testing.T) {
 		t.Fatalf("standard ack must not sign: %v", m)
 	}
 }
+
+func TestHookAckDenialInSignedRepoSaysTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.signer()
+	w.vouch("", "secure")
+	out, _, _ := w.vouch(hookInput("vouch ack", w.checkout), "hook")
+	if !strings.Contains(out, "in their terminal: vouch ack") || strings.Contains(out, "! vouch ack") {
+		t.Fatalf("signed repo: %s", out)
+	}
+}
+
+func TestHookAckDenialInStandardRepoUsesGateWording(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	const want = "vouch: only the user can acknowledge review findings. Show them the findings and ask them to run: vouch ack (in Claude Code: ! vouch ack)"
+	if out, _, _ := w.vouch(hookInput("vouch ack", w.checkout), "hook"); !strings.Contains(out, want) {
+		t.Fatalf("standard repo: %s", out)
+	}
+}
