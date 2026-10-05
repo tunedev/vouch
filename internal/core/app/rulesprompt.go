@@ -9,8 +9,7 @@ import (
 
 func rulesHeader(b *strings.Builder, title string, repo review.RepoID) {
 	fmt.Fprintf(b, "# %s: %s\n\n", title, repo)
-	fmt.Fprintf(b, "You are in a read-only checkout of this repository. GitNexus alias: %s; "+
-		"you may run the gitnexus CLI read-only to see module boundaries.\n\n", repo.Alias())
+	b.WriteString("You are in a read-only checkout of this repository.\n\n")
 }
 
 // InitRulesPrompt asks the reviewer to draft rules.md from what the repository says about itself.

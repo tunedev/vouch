@@ -181,3 +181,11 @@ func TestRulesReadErrorIsNotNoRules(t *testing.T) {
 		t.Fatalf("accept: err %v", err)
 	}
 }
+
+func TestRulesPromptsNameNoIndex(t *testing.T) {
+	for _, p := range []string{InitRulesPrompt(widget, ""), AmendRulesPrompt(widget, "# old\n", "x")} {
+		if strings.Contains(strings.ToLower(p), "gitnexus") {
+			t.Fatalf("init never indexes, so the prompt must not name GitNexus:\n%s", p)
+		}
+	}
+}
