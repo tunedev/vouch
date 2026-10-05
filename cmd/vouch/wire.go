@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -301,4 +302,70 @@ func spawn(ctx context.Context, st store.Store, lock *os.File, dir, key string, 
 		slog.ErrorContext(ctx, "background release", "error", err.Error())
 	}
 	return pid, nil
+}
+
+func rulesSteps(cfg config.Config) app.RulesSteps {
+	st := store.Store{Home: cfg.Home}
+	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	return app.RulesSteps{
+		Repo:  checkoutRepo(g),
+		Rules: st.Rules,
+		Prepare: func(ctx context.Context, dir string, repo review.RepoID) (string, error) {
+			root, err := g.Toplevel(ctx, dir)
+			if err != nil {
+				return "", err
+			}
+			url, err := g.RemoteURL(ctx, root)
+			if err != nil {
+				return "", err
+			}
+			head, err := g.RevParse(ctx, root, "HEAD")
+			if err != nil {
+				return "", err
+			}
+			mirror := st.MirrorDir(repo)
+			return mirror, g.SyncMirror(ctx, mirror, url, root, 0, head)
+		},
+		Docs:       func(ctx context.Context, mirror string) string { return agentDocs(ctx, g, mirror) },
+		Reviewer:   reviewer(cfg),
+		Retries:    cfg.Retries,
+		WriteDraft: st.WriteDraft,
+		WriteRaw:   st.WriteRulesRaw,
+		Approve:    draftApprove(st),
+		Activate:   st.AcceptDraft,
+	}
+}
+
+func acceptSteps(cfg config.Config) app.AcceptSteps {
+	st := store.Store{Home: cfg.Home}
+	return app.AcceptSteps{
+		Repo:     checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		Rules:    st.Rules,
+		Draft:    st.Draft,
+		Approve:  acceptApprove(st),
+		Activate: st.AcceptDraft,
+	}
+}
+
+// agentDocs collects the repo's CLAUDE.md and AGENTS.md files, each capped at 16 KB and 64 KB in all.
+func agentDocs(ctx context.Context, g gitx.Git, mirror string) string {
+	out, err := runner.Cmd(ctx, g.Timeout, mirror, nil, "git", "ls-files", "--", "*CLAUDE.md", "*AGENTS.md")
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, path := range strings.Fields(string(out)) {
+		body, err := os.ReadFile(filepath.Join(mirror, path))
+		if err != nil {
+			continue
+		}
+		if len(body) > 16<<10 {
+			body = body[:16<<10]
+		}
+		if b.Len()+len(body) > 64<<10 {
+			break
+		}
+		fmt.Fprintf(&b, "### %s\n%s\n\n", path, body)
+	}
+	return b.String()
 }
