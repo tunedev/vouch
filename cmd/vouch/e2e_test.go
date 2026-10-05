@@ -1409,3 +1409,16 @@ func TestSecondInitRefusesPendingDraft(t *testing.T) {
 		t.Fatalf("the pending draft changed:\n%s", after)
 	}
 }
+
+func TestRulesUsage(t *testing.T) {
+	w := newWorld(t)
+	want := "usage: vouch rules amend \"<intent>\" | accept | edit\n"
+	for _, args := range [][]string{{"rules"}, {"rules", "bogus"}} {
+		if _, errOut, code := w.vouch("", args...); code != 2 || errOut != want {
+			t.Fatalf("%v: %d %q", args, code, errOut)
+		}
+	}
+	if _, errOut, _ := w.vouch(""); !strings.Contains(errOut, "rules amend") {
+		t.Fatalf("usage must list rules amend:\n%s", errOut)
+	}
+}

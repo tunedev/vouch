@@ -40,6 +40,7 @@ const usage = `usage: vouch <command>
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
   init                draft rules.md for this repo with the reviewer
+  rules amend "<intent>"   have the reviewer draft a change to rules.md
   rules accept        activate the pending draft (in your terminal)
   rules edit          open rules.md in $EDITOR
   list                list archived reviews for this repo
@@ -480,9 +481,11 @@ func cmdInit(ctx context.Context, cfg config.Config) int {
 	return draftRules(ctx, cfg, app.InitRules, "")
 }
 
+const rulesUsage = `usage: vouch rules amend "<intent>" | accept | edit`
+
 func cmdRules(ctx context.Context, cfg config.Config, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, `usage: vouch rules accept | edit`)
+		fmt.Fprintln(os.Stderr, rulesUsage)
 		return 2
 	}
 	switch args[0] {
@@ -499,7 +502,7 @@ func cmdRules(ctx context.Context, cfg config.Config, args []string) int {
 		}
 		return draftRules(ctx, cfg, app.AmendRules, args[1])
 	}
-	fmt.Fprintln(os.Stderr, `usage: vouch rules accept | edit | amend`)
+	fmt.Fprintln(os.Stderr, rulesUsage)
 	return 2
 }
 
