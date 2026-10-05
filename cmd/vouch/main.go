@@ -311,18 +311,23 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 		id = args[0]
 	}
 	cwd, _ := os.Getwd()
-	rv, err := app.Ack(ctx, ackSteps(cfg), cwd, id)
+	steps := ackSteps(cfg)
+	steps.Show = printFindings
+	rv, err := app.Ack(ctx, steps, cwd, id)
 	if err != nil {
 		return fail(err)
 	}
 	fmt.Printf("vouch: acknowledged review %s\n", rv.Meta.ID)
-	for _, f := range rv.Result.Findings {
-		fmt.Printf("- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
-	}
 	if min, _ := review.ParseSeverity(cfg.GateSeverity); len(rv.Result.AtOrAbove(min)) > 0 {
 		fmt.Printf("vouch: findings at %s or above still need fixing before the push will pass\n", min)
 	}
 	return 0
+}
+
+func printFindings(rv review.Review) {
+	for _, f := range rv.Result.Findings {
+		fmt.Printf("- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
+	}
 }
 
 func cmdSecure(ctx context.Context, cfg config.Config) int {

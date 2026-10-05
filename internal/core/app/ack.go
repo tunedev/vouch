@@ -16,6 +16,7 @@ type AckSteps struct {
 	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
 	Load     func(id string) (review.Review, error)
 	Mode     func(repo review.RepoID) review.Mode
+	Show     func(rv review.Review)
 	Ack      func(id string, at time.Time) error
 	Sign     func(ctx context.Context, st review.AckStatement) error
 	Min      review.Severity
@@ -23,12 +24,14 @@ type AckSteps struct {
 }
 
 // Ack records that a person has seen the findings of review id, or of the review for dir's HEAD when id is empty.
-// A standard repo records ack.json; a signed repo refuses findings at or above Min and has the signer sign.
+// It shows the review before acting on it. A standard repo records ack.json; a signed repo refuses findings
+// at or above Min and has the signer sign.
 func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
 	rv, err := ackTarget(ctx, s, dir, id)
 	if err != nil {
 		return rv, err
 	}
+	s.Show(rv)
 	mode := s.Mode(rv.Meta.Repo)
 	if mode == review.Signed {
 		err = sign(ctx, s, rv)
