@@ -1,7 +1,8 @@
 # vouch: signed acks and a remote merge gate
 
-An ack is a signature only a person can produce, and the gate that cannot be switched
-off from the laptop lives on the forge. Claude runs as the same Unix user as the person,
+In a repo that opts in, an ack is a signature only a person can produce, and the gate
+that cannot be switched off from the laptop lives on the forge. Every other repo keeps
+today's behaviour. Claude runs as the same Unix user as the person,
 so nothing that user can write is trusted: not `~/.vouch`, not the vouch binary, not the
 local hooks. Local hooks remain early warnings.
 
@@ -14,6 +15,7 @@ local hooks. Local hooks remain early warnings.
 | 3 | Credential separation and `vouch doctor` |
 | 4 | Gitea as a second forge behind a `Forge` port |
 | 5 | Signer key rotation |
+| 6 | Per-repo mode: `standard` (default, today's behaviour) or `signed` (opt-in, sections 1-5) |
 
 Out of scope: multiple signers; `vouch post` and PR-target reviews on Gitea; the Gitea
 instance and its Actions runner (provided by `infra/`).
@@ -31,6 +33,31 @@ branch protection, rulesets or CODEOWNERS-protected files without review.
 
 Residual: the person's browser session lives under the same user. An agent reading
 browser cookies is not defended against.
+
+## Per-repo mode
+
+| | `standard` (default) | `signed` (opt-in) |
+|---|---|---|
+| Ack | `vouch ack` writes `ack.json` beside the review | `vouchack` signer behind the person's password |
+| Agent acking | Claude `PreToolUse` denial (guardrail) | the signer; the denial stays as a courtesy |
+| Local gate trusts | `ack.json` | verified signatures only |
+| Remote merge check | none | required `vouch` check |
+| Commit review, push gate, opt-in by `rules.md` | unchanged | unchanged |
+
+- A repo with no mode setting is `standard`; nothing changes for it.
+- `vouch secure`, run in a repo, opts it in: it requires the signer to be set up,
+  writes `mode = "signed"` to the repo's `repo.toml`, and performs `init-remote`
+  (section 2). It prints the forge settings the person must apply.
+- The mode lives in `~/.vouch/repos/<host>/<owner>/<repo>/repo.toml`, which the agent
+  can edit. Flipping it back weakens only the local early warning: the remote check is
+  configured on the forge. `vouch doctor` reports a repo whose default branch carries
+  the vouch workflow while its local mode is `standard`.
+- Machine setup (`sudo vouch setup-signer`) is needed once, before the first repo goes
+  `signed`.
+- The global git hooks are unchanged: installed machine-wide, inert until a repo has
+  `rules.md`.
+
+Sections 1-5 apply to `signed` repos only.
 
 ## 1. Signer
 
@@ -75,7 +102,7 @@ signature to this use.
 
 Clean reviews are signed too: a merge always carries one human ack.
 
-### Local gate
+### Local gate (signed repos)
 
 The gate reads `/var/lib/vouch/acks/`, finds statements whose `key` and `repo` match,
 and verifies each with `ssh-keygen -Y verify` against `signing_key.pub`. `ack.json`
@@ -102,7 +129,7 @@ valid signature counts.
 
 ### The check
 
-`vouch init-remote` writes, in the repo:
+`vouch init-remote` (also run by `vouch secure`) writes, in the repo:
 
 - `.github/workflows/vouch.yml` (also read by Gitea Actions);
 - `.github/vouch/allowed_signers` with the line
@@ -160,7 +187,9 @@ the fix:
 - repo: a ruleset or branch protection requires `vouch` with no bypass;
 - credential: the active forge token cannot administer the repo (FAIL otherwise);
 - local: global `core.hooksPath` is vouch's; the repo has opted in;
-- acks: local acks signed by a key other than the current one (after rotation).
+- acks: local acks signed by a key other than the current one (after rotation);
+- mode: the repo's local mode, and a WARN when the default branch carries the vouch
+  workflow but the local mode is `standard`.
 
 ## 4. Gitea as a second forge
 
@@ -208,6 +237,9 @@ Every forge call carries a timeout from config.
 - Signer: unit tests of statement validation; an e2e test of sign and verify using a
   temporary key and running `vouch-sign` without `sudo` (the `sudo` hop is covered by
   `doctor` and the manual acceptance run).
+- Modes: a repo with no setting behaves exactly as today (existing e2e suite passes
+  unchanged); `vouch secure` without the signer fails with the setup hint; a `signed`
+  repo ignores `ack.json`.
 - Local gate: a signed ack for the key allows; a statement with a tampered key, a
   signature by another key, or an `ack.json` written directly all refuse.
 - Workflow script: run against a throwaway repo with a fake comments file standing in
@@ -231,3 +263,7 @@ Every forge call carries a timeout from config.
 - **Commit status set by vouch**: anyone with the person's token can set a status;
   the check must verify the signature itself.
 - **Multiple signers**: one person signs today.
+- **Signed mode as the default**: it needs root setup and forge configuration per repo;
+  repos opt in when they need the guarantee.
+- **Per-repo git hook installs**: the global hooks are already inert until a repo has
+  `rules.md`.
