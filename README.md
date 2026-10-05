@@ -84,6 +84,24 @@ Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you
 read them; Claude's hook refuses to run `vouch ack` itself, a guardrail for a cooperative agent rather than a security boundary. An ack belongs to the
 review, so it survives an amend that leaves the code unchanged.
 
+## Signed acks (opt-in per repo)
+
+By default an ack is `ack.json` beside the review, and Claude's hook refusing `vouch ack`
+is a guardrail. A repo can opt in to signed acks, where an ack is a signature only you
+can make:
+
+```
+sudo vouch setup-signer   # once per machine: vouchack user, key, sudoers rule
+vouch secure              # in the repo: switch it to signed acks
+```
+
+In a signed repo `vouch ack` asks for your sudo password and signs with a key only the
+`vouchack` user can read; the gate accepts only verified signatures and ignores
+`ack.json`. Acks are refused while findings at or above `gate_severity` remain, and
+clean reviews are signed too. Run `vouch ack` in your own terminal: it needs a password
+prompt. The local gate is still an early warning; the merge gate on the forge is the
+boundary.
+
 ## Where things live
 
 ```
