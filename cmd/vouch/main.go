@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -489,7 +490,8 @@ func cmdRules(ctx context.Context, cfg config.Config, args []string) int {
 	return 2
 }
 
-// draftRules runs init or amend under the repo's review lock, since both sync the mirror.
+// draftRules runs init or amend under the repo's review lock while the mirror syncs and the reviewer drafts;
+// the lock is released before the person is asked.
 func draftRules(ctx context.Context, cfg config.Config, mode app.RulesMode, intent string) int {
 	if err := preflight(ctx, cfg, "git", cfg.Reviewer); err != nil {
 		return fail(err)
@@ -499,8 +501,16 @@ func draftRules(ctx context.Context, cfg config.Config, mode app.RulesMode, inte
 	if err != nil {
 		return fail(err)
 	}
-	defer lock.Close()
-	_, ok, err := app.DraftRules(ctx, rulesSteps(cfg), cwd, mode, intent)
+	var once sync.Once
+	release := func() { once.Do(func() { lock.Close() }) }
+	defer release()
+	steps := rulesSteps(cfg)
+	approve := steps.Approve
+	steps.Approve = func(ctx context.Context, p app.Proposal) (bool, error) {
+		release()
+		return approve(ctx, p)
+	}
+	_, ok, err := app.DraftRules(ctx, steps, cwd, mode, intent)
 	return activated(ok, err)
 }
 

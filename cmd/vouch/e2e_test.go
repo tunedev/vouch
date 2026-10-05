@@ -1263,3 +1263,23 @@ func TestInitSchemaViolationKeepsRaw(t *testing.T) {
 		t.Fatalf("%d %s", code, errOut)
 	}
 }
+
+func TestInitSkipsSymlinkedDocs(t *testing.T) {
+	w := newWorld(t)
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	os.WriteFile(secret, []byte("SECRET-MARKER\n"), 0o644)
+	os.WriteFile(filepath.Join(w.checkout, "CLAUDE.md"), []byte("Use ports and adapters.\n"), 0o644)
+	if err := os.Symlink(secret, filepath.Join(w.checkout, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	w.git(w.checkout, "add", "CLAUDE.md", "AGENTS.md")
+	w.git(w.checkout, "commit", "-qm", "docs")
+	w.setCodexOutput(rulesDraft)
+	if out, errOut, code := w.vouch("", "init"); code != 0 {
+		t.Fatalf("init: %d %s %s", code, out, errOut)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(w.logs, "codex.prompt"))
+	if !strings.Contains(string(prompt), "Use ports and adapters.") || strings.Contains(string(prompt), "SECRET-MARKER") {
+		t.Fatalf("init prompt:\n%s", prompt)
+	}
+}
