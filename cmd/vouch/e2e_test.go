@@ -1299,6 +1299,9 @@ func TestAmendOnTerminal(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "+RULE: canaried rollouts") || strings.Contains(string(before), "canaried") {
 		t.Fatalf("n must keep the rules: %d\n%s", code, out)
 	}
+	if !strings.Contains(out, "--- a/rules.md") || !strings.Contains(out, "+++ b/rules.md.draft") {
+		t.Fatalf("the diff must name the rules files relative to the state dir:\n%s", out)
+	}
 	if !w.exists(w.rulesPath() + ".draft") {
 		t.Fatal("the draft must stay after n")
 	}
