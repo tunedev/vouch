@@ -28,6 +28,8 @@ type GateSteps struct {
 	Now      func() time.Time
 	Min      review.Severity
 	Enabled  bool
+	Mode     func(repo review.RepoID) review.Mode
+	Verified func(ctx context.Context, m review.Meta) bool
 }
 
 // Gate allows a push only when the code at every rev in dir's checkout has an archived review that passes,
@@ -68,7 +70,7 @@ func gateRev(ctx context.Context, s GateSteps, repo review.RepoID, dir, rev stri
 		return logged(ctx, Decision{Allow: true, Rule: "empty diff"})
 	}
 	key := snap.Key()
-	return logged(logx.With(ctx, "key", key), decide(s, repo, key))
+	return logged(logx.With(ctx, "key", key), decide(ctx, s, repo, key))
 }
 
 func logged(ctx context.Context, d Decision) Decision {
@@ -76,13 +78,13 @@ func logged(ctx context.Context, d Decision) Decision {
 	return d
 }
 
-func decide(s GateSteps, repo review.RepoID, key string) Decision {
+func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) Decision {
 	rv, ok, err := s.ForKey(repo, key)
 	if err != nil {
 		return Decision{Rule: "error", Reason: "vouch: " + err.Error()}
 	}
 	if ok {
-		return judge(rv, s.Min)
+		return judge(rv, s.Min, acked(ctx, s, repo, rv))
 	}
 	if started, ok := s.Running(key); ok {
 		return Decision{Rule: "running", Reason: fmt.Sprintf("vouch: review %s running for %s, retry when done",
@@ -101,7 +103,15 @@ func snapshotFailed(repo review.RepoID, err error) error {
 		"If origin's default branch is not main, run: git remote set-head origin --auto", repo, err)
 }
 
-func judge(rv review.Review, min review.Severity) Decision {
+// acked reports whether a person acknowledged rv: ack.json in a standard repo, a verified signature in a signed one.
+func acked(ctx context.Context, s GateSteps, repo review.RepoID, rv review.Review) bool {
+	if s.Mode(repo) == review.Signed {
+		return s.Verified(ctx, rv.Meta)
+	}
+	return !rv.AckedAt.IsZero()
+}
+
+func judge(rv review.Review, min review.Severity, acked bool) Decision {
 	if blocking := rv.Result.AtOrAbove(min); len(blocking) > 0 {
 		return Decision{Rule: "blocking", Reason: listFindings(
 			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), min), blocking) +
@@ -110,12 +120,12 @@ func judge(rv review.Review, min review.Severity) Decision {
 	if len(rv.Result.Findings) == 0 {
 		return Decision{Allow: true, Rule: "clean"}
 	}
-	if !rv.AckedAt.IsZero() {
+	if acked {
 		return Decision{Allow: true, Rule: "acked"}
 	}
 	return Decision{Rule: "unacked", Reason: listFindings(
 		fmt.Sprintf("vouch: review %s has %d finding(s) nobody has acknowledged:\n", rv.Meta.ID, len(rv.Result.Findings)), rv.Result.Findings) +
-		"Show these findings to the user. Only the user can acknowledge them, by running: vouch ack (in Claude Code: ! vouch ack)"}
+		"Show these findings to the user. Only the user can acknowledge them, by running in their terminal: vouch ack"}
 }
 
 func listFindings(head string, fs []review.Finding) string {

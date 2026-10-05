@@ -16,6 +16,7 @@ import (
 	"github.com/tunedev/vouch/internal/adapters/outbound/github"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitnexus"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
+	"github.com/tunedev/vouch/internal/adapters/outbound/signer"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/adapters/outbound/target"
 	"github.com/tunedev/vouch/internal/config"
@@ -150,13 +151,18 @@ func postSteps(cfg config.Config) app.PostSteps {
 func ackSteps(cfg config.Config) app.AckSteps {
 	st := store.Store{Home: cfg.Home}
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	sg := signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration)
+	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	return app.AckSteps{
 		Repo:     checkoutRepo(g),
 		Snapshot: checkoutSnapshot(g),
 		OptedIn:  optedIn(st),
 		ForKey:   st.ForKey,
 		Load:     st.Load,
+		Mode:     st.Mode,
 		Ack:      st.Ack,
+		Sign:     sg.Sign,
+		Min:      min,
 		Now:      time.Now,
 	}
 }
@@ -165,6 +171,7 @@ func gateSteps(cfg config.Config) app.GateSteps {
 	st := store.Store{Home: cfg.Home}
 	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	sg := signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration)
 	return app.GateSteps{
 		Repo:     checkoutRepo(g),
 		Snapshot: checkoutSnapshot(g),
@@ -174,10 +181,22 @@ func gateSteps(cfg config.Config) app.GateSteps {
 			l, ok := st.Running(key)
 			return l.Started, ok
 		},
-		Failed:  st.Failed,
-		Now:     time.Now,
-		Min:     min,
-		Enabled: cfg.GateEnabled,
+		Failed:   st.Failed,
+		Now:      time.Now,
+		Min:      min,
+		Enabled:  cfg.GateEnabled,
+		Mode:     st.Mode,
+		Verified: sg.Verified,
+	}
+}
+
+func secureSteps(cfg config.Config) app.SecureSteps {
+	st := store.Store{Home: cfg.Home}
+	return app.SecureSteps{
+		Repo:    checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		OptedIn: optedIn(st),
+		Ready:   signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration).Ready,
+		SetMode: st.SetMode,
 	}
 }
 

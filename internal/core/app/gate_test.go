@@ -17,13 +17,15 @@ func gateWith(rv review.Review, found bool) GateSteps {
 		Snapshot: func(context.Context, string, string) (review.Snapshot, error) {
 			return review.Snapshot{HeadTree: strings.Repeat("a", 40), BaseTree: strings.Repeat("b", 40)}, nil
 		},
-		OptedIn: func(review.RepoID) bool { return true },
-		ForKey:  func(review.RepoID, string) (review.Review, bool, error) { return rv, found, nil },
-		Running: func(string) (time.Time, bool) { return time.Time{}, false },
-		Failed:  func(string) (string, bool) { return "", false },
-		Now:     time.Now,
-		Min:     review.Blocker,
-		Enabled: true,
+		OptedIn:  func(review.RepoID) bool { return true },
+		ForKey:   func(review.RepoID, string) (review.Review, bool, error) { return rv, found, nil },
+		Running:  func(string) (time.Time, bool) { return time.Time{}, false },
+		Failed:   func(string) (string, bool) { return "", false },
+		Now:      time.Now,
+		Min:      review.Blocker,
+		Enabled:  true,
+		Mode:     func(review.RepoID) review.Mode { return review.Standard },
+		Verified: func(context.Context, review.Meta) bool { return false },
 	}
 }
 
@@ -57,7 +59,7 @@ func TestGateNeedsAckForNonBlockingFindings(t *testing.T) {
 	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
 		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}}
 	d := Gate(context.Background(), gateWith(rv, true), "", head)
-	for _, want := range []string{"meh", "Only the user can acknowledge", "! vouch ack"} {
+	for _, want := range []string{"meh", "Only the user can acknowledge", "vouch ack"} {
 		if d.Allow || d.Rule != "unacked" || !strings.Contains(d.Reason, want) {
 			t.Errorf("unacked: missing %q: %+v", want, d)
 		}
@@ -85,5 +87,19 @@ func TestGateRefusesWhenAnyRevIsUnreviewed(t *testing.T) {
 	}
 	if d := Gate(context.Background(), s, "", []string{"a"}); !d.Allow {
 		t.Fatalf("%+v", d)
+	}
+}
+
+func TestSignedRepoTrustsOnlyVerifiedAcks(t *testing.T) {
+	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
+		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}, AckedAt: time.Now()}
+	s := gateWith(rv, true)
+	s.Mode = func(review.RepoID) review.Mode { return review.Signed }
+	if d := Gate(context.Background(), s, "", []string{"HEAD"}); d.Allow {
+		t.Fatalf("ack.json must not count in a signed repo: %+v", d)
+	}
+	s.Verified = func(context.Context, review.Meta) bool { return true }
+	if d := Gate(context.Background(), s, "", []string{"HEAD"}); !d.Allow || d.Rule != "acked" {
+		t.Fatalf("verified ack must allow: %+v", d)
 	}
 }

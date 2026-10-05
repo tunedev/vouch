@@ -32,6 +32,7 @@ const usage = `usage: vouch <command>
     --reviewer, --model override the configured reviewer and model
   post <review-id>    publish an archived review to its PR
   ack [review-id]     acknowledge a review's findings (user only)
+  secure              switch this repo to signed acks (needs: sudo vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
   list                list archived reviews for this repo
@@ -88,6 +89,8 @@ func run(args []string) int {
 		return cmdList(ctx, cfg)
 	case "ack":
 		return cmdAck(ctx, cfg, args[1:])
+	case "secure":
+		return cmdSecure(ctx, cfg)
 	case "gate":
 		return cmdGate(ctx, cfg, args[1:])
 	case "hook":
@@ -315,6 +318,16 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 	if min, _ := review.ParseSeverity(cfg.GateSeverity); len(rv.Result.AtOrAbove(min)) > 0 {
 		fmt.Printf("vouch: findings at %s or above still need fixing before the push will pass\n", min)
 	}
+	return 0
+}
+
+func cmdSecure(ctx context.Context, cfg config.Config) int {
+	cwd, _ := os.Getwd()
+	repo, err := app.Secure(ctx, secureSteps(cfg), cwd)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Printf("vouch: %s now uses signed acks; ack from your terminal with: vouch ack\n", repo)
 	return 0
 }
 
