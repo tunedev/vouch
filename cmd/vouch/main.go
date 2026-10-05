@@ -532,7 +532,7 @@ func activated(ok bool, err error) int {
 		return fail(err)
 	}
 	if ok {
-		fmt.Println("vouch: rules activated")
+		fmt.Println("vouch: rules activated; run vouch review --refresh to review HEAD under them")
 	}
 	return 0
 }
