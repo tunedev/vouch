@@ -1040,12 +1040,19 @@ func TestReviewAndGateLogUnderTheKey(t *testing.T) {
 func (w *world) signer() string {
 	w.t.Helper()
 	dir := filepath.Join(filepath.Dir(w.home), "signer")
-	os.MkdirAll(filepath.Join(dir, "acks"), 0o755)
+	if err := os.MkdirAll(filepath.Join(dir, "acks"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "signing_key")).CombinedOutput(); err != nil {
 		w.t.Fatalf("ssh-keygen: %v\n%s", err, out)
 	}
-	pub, _ := os.ReadFile(filepath.Join(dir, "signing_key.pub"))
-	os.WriteFile(filepath.Join(dir, "allowed_signers"), []byte(`vouch namespaces="vouch-ack" `+strings.TrimSpace(string(pub))+"\n"), 0o644)
+	pub, err := os.ReadFile(filepath.Join(dir, "signing_key.pub"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "allowed_signers"), []byte(`vouch namespaces="vouch-ack" `+strings.TrimSpace(string(pub))+"\n"), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
 	w.env = append(w.env, "VOUCH_SIGNER_DIR="+dir, "VOUCH_SIGNER_CMD="+bin)
 	return dir
 }
@@ -1099,7 +1106,9 @@ func TestSignedRepoIgnoresAckJSON(t *testing.T) {
 	w.setCodexOutput(minorFinding)
 	w.vouch("", "review")
 	dirs := w.reviewDirs()
-	os.WriteFile(filepath.Join(dirs[0], "ack.json"), []byte(`{"acked_at":"2026-10-05T10:00:00Z"}`), 0o644)
+	if err := os.WriteFile(filepath.Join(dirs[0], "ack.json"), []byte(`{"acked_at":"2026-10-05T10:00:00Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, errOut, code := w.vouch("", "gate"); code != 2 {
 		t.Fatalf("ack.json must not count in a signed repo: %d %s", code, errOut)
 	}
@@ -1123,11 +1132,17 @@ func TestSignedAckRefusesBlockers(t *testing.T) {
 func TestStandardRepoUnchanged(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()
-	w.signer()
+	dir := w.signer()
 	w.setCodexOutput(minorFinding)
 	w.vouch("", "review")
 	w.vouch("", "ack")
 	if _, errOut, code := w.vouch("", "gate"); code != 0 {
 		t.Fatalf("standard repo keeps ack.json acks: %d %s", code, errOut)
+	}
+	if !w.exists(filepath.Join(w.reviewDirs()[0], "ack.json")) {
+		t.Fatal("standard ack must write ack.json")
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*")); len(m) != 0 {
+		t.Fatalf("standard ack must not sign: %v", m)
 	}
 }

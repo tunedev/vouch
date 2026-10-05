@@ -84,7 +84,7 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 		return Decision{Rule: "error", Reason: "vouch: " + err.Error()}
 	}
 	if ok {
-		return judge(rv, s.Min, acked(ctx, s, repo, rv))
+		return judge(rv, s.Min, acked(ctx, s, repo, rv), s.Mode(repo) == review.Signed)
 	}
 	if started, ok := s.Running(key); ok {
 		return Decision{Rule: "running", Reason: fmt.Sprintf("vouch: review %s running for %s, retry when done",
@@ -111,7 +111,7 @@ func acked(ctx context.Context, s GateSteps, repo review.RepoID, rv review.Revie
 	return !rv.AckedAt.IsZero()
 }
 
-func judge(rv review.Review, min review.Severity, acked bool) Decision {
+func judge(rv review.Review, min review.Severity, acked, signed bool) Decision {
 	if blocking := rv.Result.AtOrAbove(min); len(blocking) > 0 {
 		return Decision{Rule: "blocking", Reason: listFindings(
 			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), min), blocking) +
@@ -125,7 +125,15 @@ func judge(rv review.Review, min review.Severity, acked bool) Decision {
 	}
 	return Decision{Rule: "unacked", Reason: listFindings(
 		fmt.Sprintf("vouch: review %s has %d finding(s) nobody has acknowledged:\n", rv.Meta.ID, len(rv.Result.Findings)), rv.Result.Findings) +
-		"Show these findings to the user. Only the user can acknowledge them, by running in their terminal: vouch ack"}
+		"Show these findings to the user. Only the user can acknowledge them, by running " + ackCommand(signed)}
+}
+
+// ackCommand names how the user acks: a signed ack needs a password prompt, so it cannot run through Claude Code's "!".
+func ackCommand(signed bool) string {
+	if signed {
+		return "in their terminal: vouch ack"
+	}
+	return "vouch ack (in Claude Code: ! vouch ack)"
 }
 
 func listFindings(head string, fs []review.Finding) string {

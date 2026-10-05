@@ -59,7 +59,7 @@ func TestGateNeedsAckForNonBlockingFindings(t *testing.T) {
 	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
 		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}}
 	d := Gate(context.Background(), gateWith(rv, true), "", head)
-	for _, want := range []string{"meh", "Only the user can acknowledge", "vouch ack"} {
+	for _, want := range []string{"meh", "Only the user can acknowledge", "by running vouch ack (in Claude Code: ! vouch ack)"} {
 		if d.Allow || d.Rule != "unacked" || !strings.Contains(d.Reason, want) {
 			t.Errorf("unacked: missing %q: %+v", want, d)
 		}
@@ -95,8 +95,9 @@ func TestSignedRepoTrustsOnlyVerifiedAcks(t *testing.T) {
 		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}, AckedAt: time.Now()}
 	s := gateWith(rv, true)
 	s.Mode = func(review.RepoID) review.Mode { return review.Signed }
-	if d := Gate(context.Background(), s, "", []string{"HEAD"}); d.Allow {
-		t.Fatalf("ack.json must not count in a signed repo: %+v", d)
+	d := Gate(context.Background(), s, "", []string{"HEAD"})
+	if d.Allow || !strings.Contains(d.Reason, "by running in their terminal: vouch ack") || strings.Contains(d.Reason, "! vouch ack") {
+		t.Fatalf("ack.json must not count in a signed repo, and the wording must be the terminal one: %+v", d)
 	}
 	s.Verified = func(context.Context, review.Meta) bool { return true }
 	if d := Gate(context.Background(), s, "", []string{"HEAD"}); !d.Allow || d.Rule != "acked" {
