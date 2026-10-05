@@ -26,8 +26,13 @@ func (g Git) Toplevel(ctx context.Context, dir string) (string, error) {
 	return g.out(ctx, dir, "rev-parse", "--show-toplevel")
 }
 
+// RemoteURL returns origin's URL; a checkout without origin gets an error that says how to add one.
 func (g Git) RemoteURL(ctx context.Context, root string) (string, error) {
-	return g.out(ctx, root, "remote", "get-url", "origin")
+	url, err := g.out(ctx, root, "remote", "get-url", "origin")
+	if err != nil && !errors.Is(err, run.ErrTimeout) {
+		return "", errors.New("no origin remote: vouch identifies a repo by its origin (git remote add origin <url>)")
+	}
+	return url, err
 }
 
 func (g Git) RevParse(ctx context.Context, dir, ref string) (string, error) {

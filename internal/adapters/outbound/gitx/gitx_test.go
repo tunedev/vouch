@@ -198,3 +198,15 @@ func TestSnapshotKeyFollowsCodeNotCommits(t *testing.T) {
 		t.Fatal("a code change kept the key")
 	}
 }
+
+func TestRemoteURLWithoutOriginSaysHowToAddIt(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	_, err := Git{Timeout: time.Minute}.RemoteURL(context.Background(), dir)
+	want := "no origin remote: vouch identifies a repo by its origin (git remote add origin <url>)"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err %v", err)
+	}
+}
