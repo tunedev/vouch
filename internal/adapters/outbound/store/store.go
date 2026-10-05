@@ -33,7 +33,7 @@ func (s Store) reviewsDir(r review.RepoID) string { return filepath.Join(s.RepoD
 func (s Store) Rules(r review.RepoID) (string, error) {
 	b, err := os.ReadFile(s.RulesPath(r))
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("no review rules for %s: create %s", r, s.RulesPath(r))
+		return "", fmt.Errorf("%w for %s: create %s", review.ErrNoRules, r, s.RulesPath(r))
 	}
 	return string(b), err
 }

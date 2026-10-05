@@ -35,7 +35,7 @@ func (w *rulesWorld) steps() RulesSteps {
 		Repo: func(context.Context, string) (review.RepoID, error) { return widget, nil },
 		Rules: func(review.RepoID) (string, error) {
 			if w.rules == "" {
-				return "", errors.New("no rules")
+				return "", review.ErrNoRules
 			}
 			return w.rules, nil
 		},
@@ -97,5 +97,70 @@ func TestSchemaViolationKeepsRawAndWritesNoDraft(t *testing.T) {
 	_, _, err := DraftRules(context.Background(), w.steps(), "", InitRules, "")
 	if err == nil || !strings.Contains(err.Error(), "/raw") || w.draft != "" || w.raw != "not json" {
 		t.Fatalf("err %v draft %q raw %q", err, w.draft, w.raw)
+	}
+}
+
+func TestAcceptRules(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		draft         bool
+		rules         string
+		approve       bool
+		wantErr       string
+		wantActivated bool
+		wantMode      RulesMode
+	}{
+		{"no draft", false, "", true, "vouch init", false, ""},
+		{"declined", true, "", false, "", false, InitRules},
+		{"init approved", true, "", true, "", true, InitRules},
+		{"amend approved", true, "# old\n", true, "", true, AmendRules},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			activated := false
+			s := AcceptSteps{
+				Repo: func(context.Context, string) (review.RepoID, error) { return widget, nil },
+				Rules: func(review.RepoID) (string, error) {
+					if c.rules == "" {
+						return "", review.ErrNoRules
+					}
+					return c.rules, nil
+				},
+				Draft:    func(review.RepoID) (string, bool, error) { return "# new\n", c.draft, nil },
+				Approve:  func(context.Context, Proposal) (bool, error) { return c.approve, nil },
+				Activate: func(review.RepoID) error { activated = true; return nil },
+			}
+			p, ok, err := AcceptRules(context.Background(), s, "")
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "vouch rules amend") {
+					t.Fatalf("err %v", err)
+				}
+				return
+			}
+			if err != nil || ok != c.wantActivated || activated != c.wantActivated || p.Mode != c.wantMode {
+				t.Fatalf("p %+v ok %v activated %v err %v", p, ok, activated, err)
+			}
+		})
+	}
+}
+
+func TestRulesReadErrorIsNotNoRules(t *testing.T) {
+	boom := errors.New("permission denied")
+	w := &rulesWorld{rev: &fakeReviewer{raw: goodDraft}, approve: true}
+	s := w.steps()
+	s.Rules = func(review.RepoID) (string, error) { return "", boom }
+	for _, mode := range []RulesMode{InitRules, AmendRules} {
+		if _, _, err := DraftRules(context.Background(), s, "", mode, "x"); !errors.Is(err, boom) || w.activated || w.draft != "" {
+			t.Fatalf("%s: err %v", mode, err)
+		}
+	}
+	as := AcceptSteps{
+		Repo:     s.Repo,
+		Rules:    s.Rules,
+		Draft:    func(review.RepoID) (string, bool, error) { return "# new\n", true, nil },
+		Approve:  s.Approve,
+		Activate: s.Activate,
+	}
+	if _, _, err := AcceptRules(context.Background(), as, ""); !errors.Is(err, boom) || w.activated {
+		t.Fatalf("accept: err %v", err)
 	}
 }

@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// ErrNoRules means the repo has no rules.md.
+var ErrNoRules = errors.New("no review rules")
+
 //go:embed rules_schema.json
 var RulesSchema []byte
 
