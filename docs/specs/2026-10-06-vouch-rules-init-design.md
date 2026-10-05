@@ -44,8 +44,8 @@ resolve repo -> sync mirror -> build prompt -> reviewer (read-only, schema) -> w
    reviewer reads the code the person has.
 2. **Prompt.**
    - Init: read `CLAUDE.md` and `AGENTS.md` files at any depth, the README, contributing
-     docs, linter, formatter and CI configuration, and the test layout. The prompt names
-     the repo's GitNexus alias so the reviewer can query module boundaries read-only. Write checkable rules,
+     docs, linter, formatter and CI configuration, and the test layout. These are the
+     only sources; init does not index the repo with GitNexus. Write checkable rules,
      grouped by topic, each ending with `(source: <path>:<line>)`. Include nothing the
      repo does not state or clearly practise. At most 30 rules.
    - Amend: the current `rules.md` plus the person's intent. Return the whole new file,
