@@ -36,7 +36,7 @@ func draftApprove(st store.Store) func(context.Context, app.Proposal) (bool, err
 			return false, nil
 		}
 		if p.Mode == app.AmendRules {
-			showDiff(st.RulesPath(p.Repo), p.DraftPath)
+			showDiff(st.RepoDir(p.Repo))
 		}
 		if err := runEditor(p.DraftPath); err != nil {
 			return false, err
@@ -52,7 +52,7 @@ func acceptApprove(st store.Store) func(context.Context, app.Proposal) (bool, er
 			return false, fmt.Errorf("run it in your terminal: vouch rules accept")
 		}
 		if p.Current != "" {
-			showDiff(st.RulesPath(p.Repo), st.DraftPath(p.Repo))
+			showDiff(st.RepoDir(p.Repo))
 		} else {
 			fmt.Print(p.Draft.Markdown)
 		}
@@ -83,8 +83,10 @@ func ask(question string) bool {
 	return strings.EqualFold(strings.TrimSpace(line), "y")
 }
 
-// showDiff prints a unified diff of the current rules against the draft.
-func showDiff(oldPath, newPath string) {
-	out, _ := exec.Command("git", "diff", "--no-index", "--no-color", oldPath, newPath).Output()
+// showDiff prints a unified diff of rules.md against rules.md.draft in the repo's state dir.
+func showDiff(dir string) {
+	c := exec.Command("git", "diff", "--no-index", "--no-color", "rules.md", "rules.md.draft")
+	c.Dir = dir
+	out, _ := c.Output()
 	os.Stdout.Write(out)
 }
