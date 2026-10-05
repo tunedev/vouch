@@ -347,15 +347,20 @@ func acceptSteps(cfg config.Config) app.AcceptSteps {
 	}
 }
 
-// agentDocs collects the repo's CLAUDE.md and AGENTS.md files, each capped at 16 KB and 64 KB in all.
+// agentDocs collects the repo's regular CLAUDE.md and AGENTS.md files as committed at HEAD, each capped at
+// 16 KB and 64 KB in all. Symlinks and submodules are skipped; content comes from git, not the filesystem.
 func agentDocs(ctx context.Context, g gitx.Git, mirror string) string {
-	out, err := runner.Cmd(ctx, g.Timeout, mirror, nil, "git", "ls-files", "--", "*CLAUDE.md", "*AGENTS.md")
+	out, err := runner.Cmd(ctx, g.Timeout, mirror, nil, "git", "ls-files", "-s", "-z", "--", "*CLAUDE.md", "*AGENTS.md")
 	if err != nil {
 		return ""
 	}
 	var b strings.Builder
-	for _, path := range strings.Fields(string(out)) {
-		body, err := os.ReadFile(filepath.Join(mirror, path))
+	for _, entry := range strings.Split(string(out), "\x00") {
+		meta, path, ok := strings.Cut(entry, "\t")
+		if !ok || !(strings.HasPrefix(meta, "100644 ") || strings.HasPrefix(meta, "100755 ")) {
+			continue
+		}
+		body, err := runner.Cmd(ctx, g.Timeout, mirror, nil, "git", "show", "HEAD:"+path)
 		if err != nil {
 			continue
 		}
