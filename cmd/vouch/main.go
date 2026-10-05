@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/tunedev/vouch/internal/adapters/inbound/githooks"
 	"github.com/tunedev/vouch/internal/adapters/inbound/hook"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
+	"github.com/tunedev/vouch/internal/adapters/outbound/signer"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/config"
 	"github.com/tunedev/vouch/internal/core/app"
@@ -58,6 +60,9 @@ func run(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
+	}
+	if args[0] == "sign" {
+		return cmdSign()
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -392,5 +397,16 @@ func cmdInstallHook(ctx context.Context, cfg config.Config, args []string) int {
 	} else {
 		fmt.Println("vouch: hook already present in", path)
 	}
+	return 0
+}
+
+// cmdSign is the signer side: it runs as the signer identity, outside the person's config and logs.
+func cmdSign() int {
+	sig, err := signer.SignStatement(context.Background(), signer.FromEnv(os.Getenv, 0).Dir, os.Stdin, time.Minute)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vouch sign:", err)
+		return 1
+	}
+	os.Stdout.Write(sig)
 	return 0
 }
