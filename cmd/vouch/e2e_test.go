@@ -1035,3 +1035,137 @@ func TestReviewAndGateLogUnderTheKey(t *testing.T) {
 		t.Error("the gate decision must be logged under its repo and key")
 	}
 }
+
+// signer sets up a signer dir with a fresh key and points the world's vouch at it, signing without sudo.
+func (w *world) signer() string {
+	w.t.Helper()
+	dir := filepath.Join(filepath.Dir(w.home), "signer")
+	if err := os.MkdirAll(filepath.Join(dir, "acks"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, "signing_key")).CombinedOutput(); err != nil {
+		w.t.Fatalf("ssh-keygen: %v\n%s", err, out)
+	}
+	pub, err := os.ReadFile(filepath.Join(dir, "signing_key.pub"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "allowed_signers"), []byte(`vouch namespaces="vouch-ack" `+strings.TrimSpace(string(pub))+"\n"), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+	w.env = append(w.env, "VOUCH_SIGNER_DIR="+dir, "VOUCH_SIGNER_CMD="+bin)
+	return dir
+}
+
+const minorFinding = `{"verdict":"ok","findings":[{"path":"calc.go","line":4,"severity":"minor","body":"meh","evidence":"e"}]}`
+
+func TestSecureWithoutSignerFails(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.env = append(w.env, "VOUCH_SIGNER_DIR="+filepath.Join(t.TempDir(), "absent"))
+	if _, errOut, code := w.vouch("", "secure"); code != 1 || !strings.Contains(errOut, "sudo /usr/local/bin/vouch setup-signer") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.home, "repos", "github.com", "acme", "widget", "repo.toml")); strings.Contains(string(b), "signed") {
+		t.Fatal("mode written without a signer")
+	}
+}
+
+func TestSignedAckAllowsPush(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	dir := w.signer()
+	if _, errOut, code := w.vouch("", "secure"); code != 0 {
+		t.Fatalf("secure: %d %s", code, errOut)
+	}
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "vouch ack") {
+		t.Fatalf("unacked: %d %s", code, errOut)
+	}
+	if _, errOut, code := w.vouch("", "ack"); code != 0 {
+		t.Fatalf("ack: %d %s", code, errOut)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*.json.sig")); len(m) != 1 {
+		t.Fatalf("want one signature, got %v", m)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("signed ack must allow: %d %s", code, errOut)
+	}
+	w.vouch("", "review", "--refresh")
+	if _, _, code := w.vouch("", "gate"); code != 2 {
+		t.Fatal("a refreshed review is a new review and needs a new signature")
+	}
+}
+
+func TestSignedRepoIgnoresAckJSON(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.signer()
+	w.vouch("", "secure")
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	dirs := w.reviewDirs()
+	if err := os.WriteFile(filepath.Join(dirs[0], "ack.json"), []byte(`{"acked_at":"2026-10-05T10:00:00Z"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 2 {
+		t.Fatalf("ack.json must not count in a signed repo: %d %s", code, errOut)
+	}
+}
+
+func TestSignedAckRefusesBlockers(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	dir := w.signer()
+	w.vouch("", "secure")
+	w.setCodexOutput(`{"verdict":"no","findings":[{"path":"calc.go","line":4,"severity":"blocker","body":"drops data","evidence":"e"}]}`)
+	w.vouch("", "review")
+	if out, errOut, code := w.vouch("", "ack"); code != 1 || !strings.Contains(errOut, "fix them before acking") || !strings.Contains(out, "drops data") {
+		t.Fatalf("the refused ack must still show the findings: %d %q %s", code, out, errOut)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*")); len(m) != 0 {
+		t.Fatalf("nothing may be signed: %v", m)
+	}
+}
+
+func TestStandardRepoUnchanged(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	dir := w.signer()
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	out, _, _ := w.vouch("", "ack")
+	if f, a := strings.Index(out, "meh"), strings.Index(out, "acknowledged"); f < 0 || a < f || strings.Count(out, "meh") != 1 {
+		t.Fatalf("findings must be shown once, before the ack line: %q", out)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("standard repo keeps ack.json acks: %d %s", code, errOut)
+	}
+	if !w.exists(filepath.Join(w.reviewDirs()[0], "ack.json")) {
+		t.Fatal("standard ack must write ack.json")
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*")); len(m) != 0 {
+		t.Fatalf("standard ack must not sign: %v", m)
+	}
+}
+
+func TestHookAckDenialInSignedRepoSaysTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.signer()
+	w.vouch("", "secure")
+	out, _, _ := w.vouch(hookInput("vouch ack", w.checkout), "hook")
+	if !strings.Contains(out, "in their terminal: vouch ack") || strings.Contains(out, "! vouch ack") {
+		t.Fatalf("signed repo: %s", out)
+	}
+}
+
+func TestHookAckDenialInStandardRepoUsesGateWording(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	const want = "vouch: only the user can acknowledge review findings. Show them the findings and ask them to run: vouch ack (in Claude Code: ! vouch ack)"
+	if out, _, _ := w.vouch(hookInput("vouch ack", w.checkout), "hook"); !strings.Contains(out, want) {
+		t.Fatalf("standard repo: %s", out)
+	}
+}

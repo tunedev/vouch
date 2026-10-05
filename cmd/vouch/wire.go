@@ -16,6 +16,7 @@ import (
 	"github.com/tunedev/vouch/internal/adapters/outbound/github"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitnexus"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
+	"github.com/tunedev/vouch/internal/adapters/outbound/signer"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/adapters/outbound/target"
 	"github.com/tunedev/vouch/internal/config"
@@ -107,8 +108,7 @@ func reviewSteps(cfg config.Config) app.ReviewSteps {
 			if err := gn.Analyze(ctx, mirror, t.Repo.Alias()); err != nil {
 				return err
 			}
-			return st.WriteState(t.Repo, store.RepoState{Checkout: t.Checkout, DefaultBranch: t.DefaultBranch,
-				IndexPath: filepath.Join(mirror, ".gitnexus"), IndexedCommit: t.HeadSHA})
+			return st.WriteIndex(t.Repo, t.Checkout, t.DefaultBranch, filepath.Join(mirror, ".gitnexus"), t.HeadSHA)
 		},
 		Facts: func(ctx context.Context, t review.Target, mirror string) string {
 			return gn.Facts(ctx, mirror, t.Repo.Alias(), t.MergeBase)
@@ -151,13 +151,18 @@ func postSteps(cfg config.Config) app.PostSteps {
 func ackSteps(cfg config.Config) app.AckSteps {
 	st := store.Store{Home: cfg.Home}
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	sg := signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration)
+	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	return app.AckSteps{
 		Repo:     checkoutRepo(g),
 		Snapshot: checkoutSnapshot(g),
 		OptedIn:  optedIn(st),
 		ForKey:   st.ForKey,
 		Load:     st.Load,
+		Mode:     st.Mode,
 		Ack:      st.Ack,
+		Sign:     sg.Sign,
+		Min:      min,
 		Now:      time.Now,
 	}
 }
@@ -166,6 +171,7 @@ func gateSteps(cfg config.Config) app.GateSteps {
 	st := store.Store{Home: cfg.Home}
 	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
+	sg := signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration)
 	return app.GateSteps{
 		Repo:     checkoutRepo(g),
 		Snapshot: checkoutSnapshot(g),
@@ -175,10 +181,22 @@ func gateSteps(cfg config.Config) app.GateSteps {
 			l, ok := st.Running(key)
 			return l.Started, ok
 		},
-		Failed:  st.Failed,
-		Now:     time.Now,
-		Min:     min,
-		Enabled: cfg.GateEnabled,
+		Failed:   st.Failed,
+		Now:      time.Now,
+		Min:      min,
+		Enabled:  cfg.GateEnabled,
+		Mode:     st.Mode,
+		Verified: sg.Verified,
+	}
+}
+
+func secureSteps(cfg config.Config) app.SecureSteps {
+	st := store.Store{Home: cfg.Home}
+	return app.SecureSteps{
+		Repo:    checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration}),
+		OptedIn: optedIn(st),
+		Ready:   signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration).Ready,
+		SetMode: st.SetMode,
 	}
 }
 
@@ -206,6 +224,15 @@ func checkoutSnapshot(g gitx.Git) func(ctx context.Context, dir, rev string) (re
 		}
 		return g.Snapshot(ctx, root, base, rev)
 	}
+}
+
+// repoMode is the ack mode of the repo containing dir; a dir with no resolvable repo is Standard.
+func repoMode(ctx context.Context, cfg config.Config, dir string) review.Mode {
+	repo, err := checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, dir)
+	if err != nil {
+		return review.Standard
+	}
+	return store.Store{Home: cfg.Home}.Mode(repo)
 }
 
 func optedIn(st store.Store) func(review.RepoID) bool {

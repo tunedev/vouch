@@ -15,21 +15,41 @@ type AckSteps struct {
 	OptedIn  func(repo review.RepoID) bool
 	ForKey   func(repo review.RepoID, key string) (review.Review, bool, error)
 	Load     func(id string) (review.Review, error)
+	Mode     func(repo review.RepoID) review.Mode
+	Show     func(rv review.Review)
 	Ack      func(id string, at time.Time) error
+	Sign     func(ctx context.Context, st review.AckStatement) error
+	Min      review.Severity
 	Now      func() time.Time
 }
 
 // Ack records that a person has seen the findings of review id, or of the review for dir's HEAD when id is empty.
+// It shows the review before acting on it. A standard repo records ack.json; a signed repo refuses findings
+// at or above Min and has the signer sign.
 func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
 	rv, err := ackTarget(ctx, s, dir, id)
 	if err != nil {
 		return rv, err
 	}
-	if err := s.Ack(rv.Meta.ID, s.Now()); err != nil {
+	s.Show(rv)
+	mode := s.Mode(rv.Meta.Repo)
+	if mode == review.Signed {
+		err = sign(ctx, s, rv)
+	} else {
+		err = s.Ack(rv.Meta.ID, s.Now())
+	}
+	if err != nil {
 		return rv, err
 	}
-	slog.InfoContext(ctx, "ack", "review_id", rv.Meta.ID, "key", rv.Meta.Key, "findings", len(rv.Result.Findings))
+	slog.InfoContext(ctx, "ack", "review_id", rv.Meta.ID, "key", rv.Meta.Key, "mode", string(mode), "findings", len(rv.Result.Findings))
 	return rv, nil
+}
+
+func sign(ctx context.Context, s AckSteps, rv review.Review) error {
+	if blocking := rv.Result.AtOrAbove(s.Min); len(blocking) > 0 {
+		return fmt.Errorf("review %s has %d finding(s) at %s or above: fix them before acking", rv.Meta.ID, len(blocking), s.Min)
+	}
+	return s.Sign(ctx, review.NewAckStatement(rv.Meta, s.Now()))
 }
 
 func ackTarget(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {

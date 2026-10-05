@@ -84,6 +84,43 @@ Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you
 read them; Claude's hook refuses to run `vouch ack` itself, a guardrail for a cooperative agent rather than a security boundary. An ack belongs to the
 review, so it survives an amend that leaves the code unchanged.
 
+## Signed acks (opt-in per repo)
+
+By default an ack is `ack.json` beside the review, and Claude's hook refusing `vouch ack`
+is a guardrail. A repo can opt in to signed acks, where an ack is a signature only you
+can make. Setup runs as root, so it only runs from a root-owned vouch; `make install-root`
+builds and installs that copy.
+
+```
+make install install-root   # your copy, plus a root-owned copy at /usr/local/bin/vouch
+sudo /usr/local/bin/vouch setup-signer   # once per machine: vouchack user, key, sudoers rule
+vouch secure              # in the repo: switch it to signed acks
+```
+
+Rerun `sudo /usr/local/bin/vouch setup-signer` after upgrading vouch: it refreshes the
+signer's copy of the binary.
+
+In a signed repo `vouch ack` shows the findings, then asks for your sudo password and
+signs with a key only the `vouchack` user can read. Acks are refused while findings at
+or above `gate_severity` remain. Run `vouch ack` in your own terminal: it needs a
+password prompt. The local gate needs a verified signature for a review with findings,
+and ignores `ack.json`; a clean review still passes locally without one. Sign clean
+reviews too: the forge check needs a signature for every review.
+
+The local gate is an early warning, not a boundary. You can bypass it by flipping `mode`
+in `repo.toml`, setting `VOUCH_SIGNER_DIR` or `VOUCH_SIGNER_CMD`, running
+`git push --no-verify`, or through your own `NOPASSWD` or cached sudo. The forge check
+(Plan B) is the boundary.
+
+Rotating the key (also the response to a suspected compromise):
+
+```
+sudo /usr/local/bin/vouch setup-signer --rotate
+```
+
+Every old public key is kept as `/var/lib/vouch/signing_key.pub.<YYYYMMDDTHHMMSS>`. Acks signed with
+the old key stop verifying; ack open work again.
+
 ## Where things live
 
 ```

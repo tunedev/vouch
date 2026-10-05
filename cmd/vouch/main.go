@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/tunedev/vouch/internal/adapters/inbound/githooks"
 	"github.com/tunedev/vouch/internal/adapters/inbound/hook"
 	"github.com/tunedev/vouch/internal/adapters/outbound/gitx"
+	"github.com/tunedev/vouch/internal/adapters/outbound/signer"
 	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/config"
 	"github.com/tunedev/vouch/internal/core/app"
@@ -30,6 +32,8 @@ const usage = `usage: vouch <command>
     --reviewer, --model override the configured reviewer and model
   post <review-id>    publish an archived review to its PR
   ack [review-id]     acknowledge a review's findings (user only)
+  setup-signer [--rotate]   (root, from /usr/local/bin) create the ack signer, or replace its key
+  secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
   list                list archived reviews for this repo
@@ -59,6 +63,12 @@ func run(args []string) int {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
 	}
+	if args[0] == "sign" {
+		return cmdSign()
+	}
+	if args[0] == "setup-signer" {
+		return cmdSetupSigner(args[1:])
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vouch: config:", err)
@@ -83,6 +93,8 @@ func run(args []string) int {
 		return cmdList(ctx, cfg)
 	case "ack":
 		return cmdAck(ctx, cfg, args[1:])
+	case "secure":
+		return cmdSecure(ctx, cfg)
 	case "gate":
 		return cmdGate(ctx, cfg, args[1:])
 	case "hook":
@@ -299,17 +311,32 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 		id = args[0]
 	}
 	cwd, _ := os.Getwd()
-	rv, err := app.Ack(ctx, ackSteps(cfg), cwd, id)
+	steps := ackSteps(cfg)
+	steps.Show = printFindings
+	rv, err := app.Ack(ctx, steps, cwd, id)
 	if err != nil {
 		return fail(err)
 	}
 	fmt.Printf("vouch: acknowledged review %s\n", rv.Meta.ID)
-	for _, f := range rv.Result.Findings {
-		fmt.Printf("- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
-	}
 	if min, _ := review.ParseSeverity(cfg.GateSeverity); len(rv.Result.AtOrAbove(min)) > 0 {
 		fmt.Printf("vouch: findings at %s or above still need fixing before the push will pass\n", min)
 	}
+	return 0
+}
+
+func printFindings(rv review.Review) {
+	for _, f := range rv.Result.Findings {
+		fmt.Printf("- %s %s:%d: %s\n", f.Severity, f.Path, f.Line, f.Body)
+	}
+}
+
+func cmdSecure(ctx context.Context, cfg config.Config) int {
+	cwd, _ := os.Getwd()
+	repo, err := app.Secure(ctx, secureSteps(cfg), cwd)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Printf("vouch: %s now uses signed acks; ack from your terminal with: vouch ack\n", repo)
 	return 0
 }
 
@@ -329,7 +356,7 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	if m, ok := hook.Find(ms, hook.AckAction); ok {
 		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
 		os.Stdout.Write(hook.Deny("vouch: only the user can acknowledge review findings. " +
-			"Show them the findings and ask them to run: ! vouch ack"))
+			"Show them the findings and ask them to run" + app.AckCommand(repoMode(ctx, cfg, m.Dir))))
 		return 0
 	}
 	if hook.PushAfterCommit(ms) {
@@ -391,6 +418,44 @@ func cmdInstallHook(ctx context.Context, cfg config.Config, args []string) int {
 		fmt.Println("vouch: hook added to", path)
 	} else {
 		fmt.Println("vouch: hook already present in", path)
+	}
+	return 0
+}
+
+// cmdSign is the signer side: it runs as the signer identity, outside the person's config and logs.
+func cmdSign() int {
+	sig, err := signer.SignStatement(context.Background(), signer.FromEnv(os.Getenv, 0).Dir, os.Stdin, time.Minute)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vouch sign:", err)
+		return 1
+	}
+	os.Stdout.Write(sig)
+	return 0
+}
+
+// cmdSetupSigner runs as root (via sudo) and sets up the signer for the person who invoked sudo.
+func cmdSetupSigner(args []string) int {
+	fs := flag.NewFlagSet("setup-signer", flag.ContinueOnError)
+	rotate := fs.Bool("rotate", false, "replace the signing key; acks signed with the old key stop verifying")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	person := os.Getenv("SUDO_USER")
+	if person == "" {
+		fmt.Fprintln(os.Stderr, "vouch: run it through sudo: sudo /usr/local/bin/vouch setup-signer")
+		return 1
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return fail(err)
+	}
+	line, err := signer.Setup(context.Background(), person, self, *rotate, time.Now())
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Print("vouch: signer ready. allowed_signers line for each signed repo:\n" + line)
+	if *rotate {
+		fmt.Println("vouch: acks signed with the old key no longer verify; ack open work again")
 	}
 	return 0
 }
