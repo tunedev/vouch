@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -48,10 +49,14 @@ func DraftRules(ctx context.Context, s RulesSteps, dir string, mode RulesMode, i
 	}
 	ctx = logx.With(ctx, "repo", repo.String(), "rules_mode", string(mode))
 	current, rulesErr := s.Rules(repo)
+	hasRules := rulesErr == nil
+	if rulesErr != nil && !errors.Is(rulesErr, review.ErrNoRules) {
+		return Proposal{}, false, rulesErr
+	}
 	switch {
-	case mode == InitRules && rulesErr == nil:
+	case mode == InitRules && hasRules:
 		return Proposal{}, false, fmt.Errorf("%s already has rules: change them with vouch rules amend", repo)
-	case mode == AmendRules && rulesErr != nil:
+	case mode == AmendRules && !hasRules:
 		return Proposal{}, false, fmt.Errorf("%s has no rules yet: draft them with vouch init", repo)
 	}
 	var mirror string
@@ -71,8 +76,8 @@ func DraftRules(ctx context.Context, s RulesSteps, dir string, mode RulesMode, i
 	}
 	draft, err := review.ParseRulesDraft(out.Raw)
 	if err != nil {
-		path, _ := s.WriteRaw(repo, out.Raw)
-		return Proposal{}, false, fmt.Errorf("%w (raw output in %s)", err, path)
+		path, writeErr := s.WriteRaw(repo, out.Raw)
+		return Proposal{}, false, errors.Join(fmt.Errorf("%w (raw output in %s)", err, path), writeErr)
 	}
 	path, err := s.WriteDraft(repo, draft.Markdown)
 	if err != nil {
@@ -117,10 +122,12 @@ func AcceptRules(ctx context.Context, s AcceptSteps, dir string) (Proposal, bool
 	if !ok {
 		return Proposal{}, false, fmt.Errorf("no pending draft for %s: run vouch init or vouch rules amend", repo)
 	}
-	current, _ := s.Rules(repo)
+	current, err := s.Rules(repo)
 	mode := AmendRules
-	if current == "" {
+	if errors.Is(err, review.ErrNoRules) {
 		mode = InitRules
+	} else if err != nil {
+		return Proposal{}, false, err
 	}
 	return decideRules(ctx, Proposal{Repo: repo, Mode: mode, Current: current, Draft: review.RulesDraft{Markdown: md}}, s.Approve, s.Activate)
 }
