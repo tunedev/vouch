@@ -1330,3 +1330,60 @@ func TestHookDeniesRulesAccept(t *testing.T) {
 		t.Fatalf("init must be allowed: %s", out)
 	}
 }
+
+// vouchDevNull runs vouch with stdin on /dev/null, as an agent's shell does.
+func (w *world) vouchDevNull(args ...string) (string, string, int) {
+	w.t.Helper()
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer null.Close()
+	c := exec.Command(bin, args...)
+	c.Dir, c.Env, c.Stdin = w.checkout, w.env, null
+	var out, errb bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errb
+	err = c.Run()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	}
+	return out.String(), errb.String(), code
+}
+
+// markerEditor sets EDITOR to a script that creates the returned marker file when launched.
+func (w *world) markerEditor() string {
+	w.t.Helper()
+	dir := w.t.TempDir()
+	marker := filepath.Join(dir, "launched")
+	editor := filepath.Join(dir, "editor")
+	os.WriteFile(editor, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+	w.env = append(w.env, "EDITOR="+editor)
+	return marker
+}
+
+func TestInitOnDevNullSkipsEditor(t *testing.T) {
+	w := newWorld(t)
+	marker := w.markerEditor()
+	w.setCodexOutput(rulesDraft)
+	out, errOut, code := w.vouchDevNull("init")
+	if code != 0 || !strings.Contains(out, "run in your terminal: vouch rules accept") {
+		t.Fatalf("init: %d %s %s", code, out, errOut)
+	}
+	if w.exists(marker) {
+		t.Fatal("init on /dev/null launched the editor")
+	}
+}
+
+func TestAcceptOnDevNullRequiresTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.setCodexOutput(rulesDraft)
+	w.vouch("", "init")
+	if _, errOut, code := w.vouchDevNull("rules", "accept"); code != 1 || !strings.Contains(errOut, "run it in your terminal") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if w.exists(w.rulesPath()) {
+		t.Fatal("accept on /dev/null activated rules")
+	}
+}
