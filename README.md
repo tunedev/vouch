@@ -55,6 +55,8 @@ vouch rules accept    # when init ran without a terminal: review the draft, then
 Nothing gates until you activate the draft. The rules live at
 `~/.vouch/repos/<host>/<owner>/<repo>/rules.md`; `vouch rules edit` opens them.
 A repo without `rules.md` is never gated and never reviewed in the background.
+Reviews are keyed by code, not rules, so after activating rules run
+`vouch review --refresh` to review HEAD under them.
 
 To change a rule, say what you want and review the proposed diff:
 
@@ -63,7 +65,8 @@ vouch rules amend "accept a base rollout commit that cites a merged qa1 canary w
 ```
 
 Claude may run `vouch init` and `vouch rules amend`, which only produce drafts; its hook
-refuses `vouch rules accept`, which is yours to run.
+refuses `vouch rules accept`, which is yours to run. That refusal is a guardrail for a
+cooperative agent, not a boundary: `rules.md` is writable by your user.
 
 ## Commands
 
@@ -76,6 +79,10 @@ vouch post <id>         publish an archived review to its PR
 vouch ack [id]          acknowledge a review's findings; only you, never Claude
 vouch gate              exit 0 if the code at HEAD has a review that passes (acked counts)
 vouch gate --pre-push   the same for each sha in git's pre-push stdin
+vouch init              draft rules.md for this repo with the reviewer
+vouch rules accept      activate the pending draft (in your terminal)
+vouch rules edit        open rules.md in $EDITOR
+vouch rules amend "<intent>"   have the reviewer draft a change to rules.md
 vouch list              archived reviews for this repo
 vouch config            resolved config
 vouch install-hook [--git]   add the Claude Code hooks, or with --git the global git hooks
@@ -126,8 +133,9 @@ reviews too: the forge check needs a signature for every review.
 
 The local gate is an early warning, not a boundary. You can bypass it by flipping `mode`
 in `repo.toml`, setting `VOUCH_SIGNER_DIR` or `VOUCH_SIGNER_CMD`, running
-`git push --no-verify`, or through your own `NOPASSWD` or cached sudo. The forge check
-(Plan B) is the boundary.
+`git push --no-verify`, editing or activating `rules.md`, or through your own `NOPASSWD`
+or cached sudo. The forge check (Plan B) is the boundary. Rules sit outside the signed
+boundary: a signature vouches for a review under whatever rules were active.
 
 Rotating the key (also the response to a suspected compromise):
 
@@ -143,6 +151,8 @@ the old key stop verifying; ack open work again.
 ```
 ~/.vouch/config.toml
 ~/.vouch/repos/<host>/<owner>/<repo>/rules.md
+~/.vouch/repos/<host>/<owner>/<repo>/rules.md.draft  a drafted change awaiting vouch rules accept
+~/.vouch/repos/<host>/<owner>/<repo>/rules.raw.txt   reviewer output that failed the rules schema
 ~/.vouch/repos/<host>/<owner>/<repo>/reviews/<id>/   review.md, review.json, prompt.md, meta.json
 ~/.vouch/logs/vouch.jsonl                            structured logs, one JSON object per line
 ~/.vouch/running/<key>.lock                          flock held while a background review runs; holds pid and start
