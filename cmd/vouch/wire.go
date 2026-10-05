@@ -107,8 +107,7 @@ func reviewSteps(cfg config.Config) app.ReviewSteps {
 			if err := gn.Analyze(ctx, mirror, t.Repo.Alias()); err != nil {
 				return err
 			}
-			return st.WriteState(t.Repo, store.RepoState{Checkout: t.Checkout, DefaultBranch: t.DefaultBranch,
-				IndexPath: filepath.Join(mirror, ".gitnexus"), IndexedCommit: t.HeadSHA})
+			return st.WriteIndex(t.Repo, t.Checkout, t.DefaultBranch, filepath.Join(mirror, ".gitnexus"), t.HeadSHA)
 		},
 		Facts: func(ctx context.Context, t review.Target, mirror string) string {
 			return gn.Facts(ctx, mirror, t.Repo.Alias(), t.MergeBase)
