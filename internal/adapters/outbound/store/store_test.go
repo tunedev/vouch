@@ -137,3 +137,36 @@ func TestModeFailsClosedOnUnreadableState(t *testing.T) {
 		t.Fatalf("unparseable state gave %q, want signed", got)
 	}
 }
+
+func TestDraftLifecycle(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	if _, ok, _ := s.Draft(repo); ok {
+		t.Fatal("no draft yet")
+	}
+	if err := s.AcceptDraft(repo); err == nil || !strings.Contains(err.Error(), "no pending draft") {
+		t.Fatalf("accept without draft: %v", err)
+	}
+	path, err := s.WriteDraft(repo, "# Rules\n")
+	if err != nil || path != s.DraftPath(repo) {
+		t.Fatalf("WriteDraft: %q %v", path, err)
+	}
+	if md, ok, _ := s.Draft(repo); !ok || md != "# Rules\n" {
+		t.Fatalf("Draft: %q %v", md, ok)
+	}
+	if _, err := s.Rules(repo); err == nil {
+		t.Fatal("a draft must not count as rules")
+	}
+	if err := s.AcceptDraft(repo); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Rules(repo); err != nil || got != "# Rules\n" {
+		t.Fatalf("Rules after accept: %q %v", got, err)
+	}
+	if _, ok, _ := s.Draft(repo); ok {
+		t.Fatal("draft must be gone after accept")
+	}
+	raw, err := s.WriteRulesRaw(repo, []byte("garbage"))
+	if b, _ := os.ReadFile(raw); err != nil || string(b) != "garbage" {
+		t.Fatalf("WriteRulesRaw: %q %v", b, err)
+	}
+}

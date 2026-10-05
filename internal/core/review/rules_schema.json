@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["markdown", "summary"],
+  "properties": {
+    "markdown": { "type": "string" },
+    "summary": { "type": "string" }
+  }
+}

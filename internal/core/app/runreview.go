@@ -78,7 +78,7 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 	ctx = logx.With(ctx, "review_id", id, "reviewer", s.Reviewer.Name())
 	var out ports.ReviewOutput
 	if err := step(ctx, "review", func() (err error) {
-		out, err = reviewWithRetry(ctx, s, ports.ReviewRequest{Prompt: prompt, WorkDir: mirror, Schema: review.Schema})
+		out, err = retryReview(ctx, s.Reviewer, s.Retries, ports.ReviewRequest{Prompt: prompt, WorkDir: mirror, Schema: review.Schema})
 		return
 	}); err != nil {
 		return review.Review{}, false, err
@@ -102,19 +102,19 @@ func previous(s ReviewSteps, t review.Target) string {
 	return rv.Markdown
 }
 
-func reviewWithRetry(ctx context.Context, s ReviewSteps, req ports.ReviewRequest) (ports.ReviewOutput, error) {
+func retryReview(ctx context.Context, r ports.Reviewer, retries int, req ports.ReviewRequest) (ports.ReviewOutput, error) {
 	var err error
-	for attempt := 0; attempt <= s.Retries; attempt++ {
+	for attempt := 0; attempt <= retries; attempt++ {
 		var out ports.ReviewOutput
-		out, err = s.Reviewer.Review(ctx, req)
+		out, err = r.Review(ctx, req)
 		if err == nil || !errors.Is(err, ports.ErrTransient) {
 			return out, err
 		}
-		if attempt < s.Retries {
+		if attempt < retries {
 			slog.WarnContext(ctx, "reviewer retry", "attempt", attempt+1, "error", err.Error())
 		}
 	}
-	return ports.ReviewOutput{}, fmt.Errorf("reviewer failed after %d attempt(s): %w", s.Retries+1, err)
+	return ports.ReviewOutput{}, fmt.Errorf("reviewer failed after %d attempt(s): %w", retries+1, err)
 }
 
 func newMeta(t review.Target, snap review.Snapshot, id, reviewer string, out ports.ReviewOutput, started, finished time.Time) review.Meta {

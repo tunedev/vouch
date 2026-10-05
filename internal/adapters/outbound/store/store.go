@@ -246,3 +246,39 @@ func (s Store) WriteIndex(r review.RepoID, checkout, defaultBranch, indexPath, c
 	st.Checkout, st.DefaultBranch, st.IndexPath, st.IndexedCommit = checkout, defaultBranch, indexPath, commit
 	return s.WriteState(r, st)
 }
+
+func (s Store) DraftPath(r review.RepoID) string { return s.RulesPath(r) + ".draft" }
+
+// Draft returns the pending rules draft, if there is one.
+func (s Store) Draft(r review.RepoID) (string, bool, error) {
+	b, err := os.ReadFile(s.DraftPath(r))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	return string(b), err == nil, err
+}
+
+func (s Store) WriteDraft(r review.RepoID, md string) (string, error) {
+	if err := os.MkdirAll(s.RepoDir(r), 0o755); err != nil {
+		return "", err
+	}
+	return s.DraftPath(r), os.WriteFile(s.DraftPath(r), []byte(md), 0o644)
+}
+
+// WriteRulesRaw keeps reviewer output that failed the rules schema, for inspection.
+func (s Store) WriteRulesRaw(r review.RepoID, raw []byte) (string, error) {
+	path := filepath.Join(s.RepoDir(r), "rules.raw.txt")
+	if err := os.MkdirAll(s.RepoDir(r), 0o755); err != nil {
+		return path, err
+	}
+	return path, os.WriteFile(path, raw, 0o644)
+}
+
+// AcceptDraft makes the pending draft the repo's rules.
+func (s Store) AcceptDraft(r review.RepoID) error {
+	err := os.Rename(s.DraftPath(r), s.RulesPath(r))
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no pending draft for %s: run vouch init or vouch rules amend", r)
+	}
+	return err
+}
