@@ -28,10 +28,11 @@ var (
 type Action string
 
 const (
-	Push      Action = "push"
-	PRCreate  Action = "pr_create"
-	Commit    Action = "commit"
-	AckAction Action = "ack"
+	Push        Action = "push"
+	PRCreate    Action = "pr_create"
+	Commit      Action = "commit"
+	AckAction   Action = "ack"
+	RulesAccept Action = "rules_accept"
 )
 
 // Match is one action a command performs and the directory it acts on.
@@ -40,7 +41,7 @@ type Match struct {
 	Dir    string
 }
 
-// Classify lists, in order, the pushes, PR creations, commits and vouch acks in command.
+// Classify lists, in order, the pushes, PR creations, commits, vouch acks and vouch rules accepts in command.
 // A preceding `cd <path>` segment changes the directory for later segments.
 func Classify(command, cwd string) []Match {
 	dir := cwd
@@ -68,8 +69,14 @@ func Classify(command, cwd string) []Match {
 				ms = append(ms, Match{PRCreate, dir})
 			}
 		default:
-			if filepath.Base(words[0]) == "vouch" && len(words) > 1 && words[1] == "ack" {
+			if filepath.Base(words[0]) != "vouch" || len(words) < 2 {
+				break
+			}
+			switch {
+			case words[1] == "ack":
 				ms = append(ms, Match{AckAction, dir})
+			case words[1] == "rules" && len(words) > 2 && words[2] == "accept":
+				ms = append(ms, Match{RulesAccept, dir})
 			}
 		}
 	}

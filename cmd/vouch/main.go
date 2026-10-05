@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -362,6 +363,12 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 		}
 		return 0
 	}
+	if m, ok := hook.Find(ms, hook.RulesAccept); ok {
+		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
+		os.Stdout.Write(hook.Deny("vouch: only the user can activate review rules. " +
+			"Show them the draft and ask them to run in their terminal: vouch rules accept"))
+		return 0
+	}
 	if m, ok := hook.Find(ms, hook.AckAction); ok {
 		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
 		os.Stdout.Write(hook.Deny("vouch: only the user can acknowledge review findings. " +
@@ -485,8 +492,14 @@ func cmdRules(ctx context.Context, cfg config.Config, args []string) int {
 		return activated(ok, err)
 	case "edit":
 		return editRules(ctx, cfg)
+	case "amend":
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
+			fmt.Fprintln(os.Stderr, `usage: vouch rules amend "<what should change>"`)
+			return 2
+		}
+		return draftRules(ctx, cfg, app.AmendRules, args[1])
 	}
-	fmt.Fprintln(os.Stderr, `usage: vouch rules accept | edit`)
+	fmt.Fprintln(os.Stderr, `usage: vouch rules accept | edit | amend`)
 	return 2
 }
 

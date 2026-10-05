@@ -1283,3 +1283,50 @@ func TestInitSkipsSymlinkedDocs(t *testing.T) {
 		t.Fatalf("init prompt:\n%s", prompt)
 	}
 }
+
+func TestAmendOnTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	editor := filepath.Join(t.TempDir(), "editor")
+	os.WriteFile(editor, []byte("#!/bin/sh\ntrue\n"), 0o755)
+	w.env = append(w.env, "EDITOR="+editor)
+	w.setCodexOutput(`{"markdown":"RULE: every function is total.\nRULE: canaried rollouts may cite qa1 results. (source: person's request)\n","summary":"added a canary rule"}`)
+
+	out, code := w.onTerminal("n\n", "rules", "amend", "accept canaried base rollouts that cite qa1 results")
+	before, _ := os.ReadFile(w.rulesPath())
+	if code != 0 || !strings.Contains(out, "+RULE: canaried rollouts") || strings.Contains(string(before), "canaried") {
+		t.Fatalf("n must keep the rules: %d\n%s", code, out)
+	}
+	if !w.exists(w.rulesPath() + ".draft") {
+		t.Fatal("the draft must stay after n")
+	}
+	if out, code := w.onTerminal("y\n", "rules", "amend", "accept canaried base rollouts that cite qa1 results"); code != 0 {
+		t.Fatalf("y: %d %s", code, out)
+	}
+	after, _ := os.ReadFile(w.rulesPath())
+	if !strings.Contains(string(after), "canaried rollouts") || !strings.Contains(string(after), "every function is total") {
+		t.Fatalf("rules after y:\n%s", after)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(w.logs, "codex.prompt"))
+	if !strings.Contains(string(prompt), "RULE: every function is total.") || !strings.Contains(string(prompt), "cite qa1 results") {
+		t.Fatalf("amend prompt:\n%s", prompt)
+	}
+}
+
+func TestAmendRefusesWithoutRules(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "rules", "amend", "x"); code != 1 || !strings.Contains(errOut, "vouch init") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+}
+
+func TestHookDeniesRulesAccept(t *testing.T) {
+	w := newWorld(t)
+	out, _, code := w.vouch(hookInput("vouch rules accept", w.checkout), "hook")
+	if code != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "only the user can activate") {
+		t.Fatalf("%d %s", code, out)
+	}
+	if out, _, _ := w.vouch(hookInput("vouch init", w.checkout), "hook"); out != "" {
+		t.Fatalf("init must be allowed: %s", out)
+	}
+}
