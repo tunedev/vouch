@@ -1169,3 +1169,97 @@ func TestHookAckDenialInStandardRepoUsesGateWording(t *testing.T) {
 		t.Fatalf("standard repo: %s", out)
 	}
 }
+
+const rulesDraft = `{"markdown":"# Rules\n- every function is total (source: calc.go:3)\n","summary":"read calc.go"}`
+
+// onTerminal runs vouch under a pseudo-terminal (util-linux script), feeding input to it.
+func (w *world) onTerminal(input string, args ...string) (string, int) {
+	w.t.Helper()
+	if _, err := exec.LookPath("script"); err != nil {
+		w.t.Skip("script (util-linux) not installed")
+	}
+	cmdline := bin
+	for _, a := range args {
+		cmdline += " '" + a + "'"
+	}
+	c := exec.Command("script", "-q", "-e", "-c", cmdline, "/dev/null")
+	c.Dir, c.Env, c.Stdin = w.checkout, w.env, strings.NewReader(input)
+	out, err := c.CombinedOutput()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	}
+	return string(out), code
+}
+
+func (w *world) rulesPath() string {
+	return filepath.Join(w.home, "repos", "github.com", "acme", "widget", "rules.md")
+}
+
+func TestInitDraftsWithoutTerminal(t *testing.T) {
+	w := newWorld(t)
+	os.WriteFile(filepath.Join(w.checkout, "CLAUDE.md"), []byte("Use ports and adapters.\n"), 0o644)
+	w.git(w.checkout, "add", "CLAUDE.md")
+	w.git(w.checkout, "commit", "-qm", "docs")
+	w.setCodexOutput(rulesDraft)
+	out, errOut, code := w.vouch("", "init")
+	if code != 0 || !strings.Contains(out+errOut, "vouch rules accept") || !strings.Contains(out+errOut, "read calc.go") {
+		t.Fatalf("init: %d %s %s", code, out, errOut)
+	}
+	if w.exists(w.rulesPath()) || !w.exists(w.rulesPath()+".draft") {
+		t.Fatal("init without a terminal must leave a draft and no rules")
+	}
+	prompt, _ := os.ReadFile(filepath.Join(w.logs, "codex.prompt"))
+	if !strings.Contains(string(prompt), "Use ports and adapters.") || !strings.Contains(string(prompt), "(source: <path>:<line>)") {
+		t.Fatalf("init prompt:\n%s", prompt)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("a draft must not opt the repo in: %d %s", code, errOut)
+	}
+}
+
+func TestAcceptRequiresTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.setCodexOutput(rulesDraft)
+	w.vouch("", "init")
+	if _, errOut, code := w.vouch("", "rules", "accept"); code != 1 || !strings.Contains(errOut, "run it in your terminal") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if w.exists(w.rulesPath()) {
+		t.Fatal("accept without a terminal activated rules")
+	}
+}
+
+func TestAcceptOnTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.setCodexOutput(rulesDraft)
+	w.vouch("", "init")
+	if _, code := w.onTerminal("", "rules", "accept"); code != 0 || w.exists(w.rulesPath()) {
+		t.Fatalf("EOF must not activate: code %d", code)
+	}
+	if out, code := w.onTerminal("y\n", "rules", "accept"); code != 0 || !w.exists(w.rulesPath()) {
+		t.Fatalf("y must activate: %d %s", code, out)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "no review") {
+		t.Fatalf("accepted rules must opt the repo in: %d %s", code, errOut)
+	}
+}
+
+func TestInitRefusesExistingRules(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	if _, errOut, code := w.vouch("", "init"); code != 1 || !strings.Contains(errOut, "vouch rules amend") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+}
+
+func TestInitSchemaViolationKeepsRaw(t *testing.T) {
+	w := newWorld(t)
+	w.setCodexOutput(`{"rules":[]}`)
+	_, errOut, code := w.vouch("", "init")
+	raw := filepath.Join(w.home, "repos", "github.com", "acme", "widget", "rules.raw.txt")
+	if code != 1 || !strings.Contains(errOut, raw) || !w.exists(raw) || w.exists(w.rulesPath()+".draft") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+}

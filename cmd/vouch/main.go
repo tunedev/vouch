@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,6 +37,9 @@ const usage = `usage: vouch <command>
   secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
+  init                draft rules.md for this repo with the reviewer
+  rules accept        activate the pending draft (in your terminal)
+  rules edit          open rules.md in $EDITOR
   list                list archived reviews for this repo
   config              print the resolved config
   hook                Claude Code PreToolUse and PostToolUse entrypoint (reads JSON on stdin)
@@ -97,6 +101,10 @@ func run(args []string) int {
 		return cmdSecure(ctx, cfg)
 	case "gate":
 		return cmdGate(ctx, cfg, args[1:])
+	case "init":
+		return cmdInit(ctx, cfg)
+	case "rules":
+		return cmdRules(ctx, cfg, args[1:])
 	case "hook":
 		return cmdHook(ctx, cfg)
 	case "install-hook":
@@ -456,6 +464,73 @@ func cmdSetupSigner(args []string) int {
 	fmt.Print("vouch: signer ready. allowed_signers line for each signed repo:\n" + line)
 	if *rotate {
 		fmt.Println("vouch: acks signed with the old key no longer verify; ack open work again")
+	}
+	return 0
+}
+
+func cmdInit(ctx context.Context, cfg config.Config) int {
+	return draftRules(ctx, cfg, app.InitRules, "")
+}
+
+func cmdRules(ctx context.Context, cfg config.Config, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, `usage: vouch rules accept | edit`)
+		return 2
+	}
+	switch args[0] {
+	case "accept":
+		cwd, _ := os.Getwd()
+		_, ok, err := app.AcceptRules(ctx, acceptSteps(cfg), cwd)
+		return activated(ok, err)
+	case "edit":
+		return editRules(ctx, cfg)
+	}
+	fmt.Fprintln(os.Stderr, `usage: vouch rules accept | edit`)
+	return 2
+}
+
+// draftRules runs init or amend under the repo's review lock, since both sync the mirror.
+func draftRules(ctx context.Context, cfg config.Config, mode app.RulesMode, intent string) int {
+	if err := preflight(ctx, cfg, "git", cfg.Reviewer); err != nil {
+		return fail(err)
+	}
+	cwd, _ := os.Getwd()
+	lock, err := exclusive(ctx, cfg, cwd)
+	if err != nil {
+		return fail(err)
+	}
+	defer lock.Close()
+	_, ok, err := app.DraftRules(ctx, rulesSteps(cfg), cwd, mode, intent)
+	return activated(ok, err)
+}
+
+func activated(ok bool, err error) int {
+	if err != nil {
+		return fail(err)
+	}
+	if ok {
+		fmt.Println("vouch: rules activated")
+	}
+	return 0
+}
+
+func editRules(ctx context.Context, cfg config.Config) int {
+	if !terminal() || os.Getenv("EDITOR") == "" {
+		return fail(errors.New("vouch rules edit needs a terminal and $EDITOR"))
+	}
+	cwd, _ := os.Getwd()
+	repo, err := checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
+	if err != nil {
+		return fail(err)
+	}
+	st := store.Store{Home: cfg.Home}
+	if _, err := st.Rules(repo); errors.Is(err, review.ErrNoRules) {
+		return fail(fmt.Errorf("%s has no rules yet: draft them with vouch init", repo))
+	} else if err != nil {
+		return fail(err)
+	}
+	if err := runEditor(st.RulesPath(repo)); err != nil {
+		return fail(err)
 	}
 	return 0
 }

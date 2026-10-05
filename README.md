@@ -45,7 +45,15 @@ a missing vouch binary or a broken config refuses every push.
 
 ## Opt a repo in
 
-Write its review rules to `~/.vouch/repos/<host>/<owner>/<repo>/rules.md`.
+Draft the repo's review rules with the reviewer, read them, and activate them:
+
+```
+vouch init            # drafts from CLAUDE.md, AGENTS.md, README, lint and CI config; opens $EDITOR
+vouch rules accept    # when init ran without a terminal: review the draft, then activate it here
+```
+
+Nothing gates until you activate the draft. The rules live at
+`~/.vouch/repos/<host>/<owner>/<repo>/rules.md`; `vouch rules edit` opens them.
 A repo without `rules.md` is never gated and never reviewed in the background.
 
 ## Commands
