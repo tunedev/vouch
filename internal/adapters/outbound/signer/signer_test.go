@@ -56,9 +56,14 @@ func TestSignedStatementVerifies(t *testing.T) {
 func TestVerifiedRejectsOtherKeyAndOtherReview(t *testing.T) {
 	dir, rogue := keyDir(t), keyDir(t)
 	signDirect(t, rogue, meta())
-	for _, ext := range []string{".json", ".sig"} {
-		b, _ := os.ReadFile(filepath.Join(rogue, "acks", meta().ID+ext))
-		os.WriteFile(filepath.Join(dir, "acks", meta().ID+ext), b, 0o644)
+	for _, ext := range []string{".json", ".json.sig"} {
+		b, err := os.ReadFile(filepath.Join(rogue, "acks", meta().ID+ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "acks", meta().ID+ext), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s := Signer{Dir: dir, Timeout: time.Minute}
 	if s.Verified(context.Background(), meta()) {
@@ -108,5 +113,40 @@ func TestSignStatementReplacesStaleSignature(t *testing.T) {
 	signDirect(t, dir, meta())
 	if !(Signer{Dir: dir, Timeout: time.Minute}).Verified(context.Background(), meta()) {
 		t.Fatal("re-signed statement does not verify")
+	}
+}
+
+func TestVerifiedRejectsEditedStatement(t *testing.T) {
+	dir := keyDir(t)
+	signDirect(t, dir, meta())
+	path := filepath.Join(dir, "acks", meta().ID+".json")
+	b, _ := os.ReadFile(path)
+	var st review.AckStatement
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	st.SignedAt = st.SignedAt.Add(time.Hour)
+	b, _ = json.Marshal(st)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if (Signer{Dir: dir, Timeout: time.Minute}).Verified(context.Background(), meta()) {
+		t.Fatal("an edited statement verified")
+	}
+}
+
+func TestVerifiedRejectsOtherTrees(t *testing.T) {
+	dir := keyDir(t)
+	signDirect(t, dir, meta())
+	other := meta()
+	other.HeadTree = strings.Repeat("c", 40)
+	if (Signer{Dir: dir, Timeout: time.Minute}).Verified(context.Background(), other) {
+		t.Fatal("an ack for another head tree verified")
+	}
+}
+
+func TestSignWithEmptyCmdErrors(t *testing.T) {
+	if err := (Signer{Cmd: []string{}}).Sign(context.Background(), review.NewAckStatement(meta(), time.Now())); err == nil {
+		t.Fatal("empty command accepted")
 	}
 }

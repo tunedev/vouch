@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,6 +59,9 @@ func (s Signer) Sign(ctx context.Context, st review.AckStatement) error {
 	if err := st.Validate(); err != nil {
 		return err
 	}
+	if len(s.Cmd) == 0 {
+		return errors.New("no signer command configured")
+	}
 	b, _ := json.Marshal(st)
 	_, err := run.Cmd(ctx, s.Timeout, "", bytes.NewReader(b), s.Cmd[0], append(s.Cmd[1:], "sign")...)
 	return err
@@ -71,7 +75,7 @@ func (s Signer) Verified(ctx context.Context, m review.Meta) bool {
 		return false
 	}
 	var st review.AckStatement
-	if json.Unmarshal(body, &st) != nil || st.ReviewID != m.ID || st.Key != m.Key || st.Repo != m.Repo.String() {
+	if json.Unmarshal(body, &st) != nil || st.ReviewID != m.ID || st.Key != m.Key || st.HeadTree != m.HeadTree || st.BaseTree != m.BaseTree || st.Repo != m.Repo.String() {
 		return false
 	}
 	_, err = run.Cmd(ctx, s.Timeout, "", bytes.NewReader(body), "ssh-keygen", "-Y", "verify",
