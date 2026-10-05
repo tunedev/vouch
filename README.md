@@ -102,6 +102,15 @@ clean reviews are signed too. Run `vouch ack` in your own terminal: it needs a p
 prompt. The local gate is still an early warning; the merge gate on the forge is the
 boundary.
 
+Rotating the key (also the response to a suspected compromise):
+
+```
+sudo vouch setup-signer --rotate
+```
+
+The old public key is kept as `/var/lib/vouch/signing_key.pub.<date>`. Acks signed with
+the old key stop verifying; ack open work again.
+
 ## Where things live
 
 ```

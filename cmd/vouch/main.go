@@ -32,6 +32,7 @@ const usage = `usage: vouch <command>
     --reviewer, --model override the configured reviewer and model
   post <review-id>    publish an archived review to its PR
   ack [review-id]     acknowledge a review's findings (user only)
+  setup-signer [--rotate]   (root) create the ack signer, or replace its key
   secure              switch this repo to signed acks (needs: sudo vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
@@ -64,6 +65,9 @@ func run(args []string) int {
 	}
 	if args[0] == "sign" {
 		return cmdSign()
+	}
+	if args[0] == "setup-signer" {
+		return cmdSetupSigner(args[1:])
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -421,5 +425,32 @@ func cmdSign() int {
 		return 1
 	}
 	os.Stdout.Write(sig)
+	return 0
+}
+
+// cmdSetupSigner runs as root (via sudo) and sets up the signer for the person who invoked sudo.
+func cmdSetupSigner(args []string) int {
+	fs := flag.NewFlagSet("setup-signer", flag.ContinueOnError)
+	rotate := fs.Bool("rotate", false, "replace the signing key; acks signed with the old key stop verifying")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	person := os.Getenv("SUDO_USER")
+	if person == "" {
+		fmt.Fprintln(os.Stderr, "vouch: run it through sudo: sudo vouch setup-signer")
+		return 1
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return fail(err)
+	}
+	line, err := signer.Setup(context.Background(), person, self, *rotate, time.Now())
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Print("vouch: signer ready. allowed_signers line for each signed repo:\n" + line)
+	if *rotate {
+		fmt.Println("vouch: acks signed with the old key no longer verify; ack open work again")
+	}
 	return 0
 }
