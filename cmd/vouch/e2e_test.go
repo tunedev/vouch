@@ -1121,8 +1121,8 @@ func TestSignedAckRefusesBlockers(t *testing.T) {
 	w.vouch("", "secure")
 	w.setCodexOutput(`{"verdict":"no","findings":[{"path":"calc.go","line":4,"severity":"blocker","body":"drops data","evidence":"e"}]}`)
 	w.vouch("", "review")
-	if _, errOut, code := w.vouch("", "ack"); code != 1 || !strings.Contains(errOut, "fix them before acking") {
-		t.Fatalf("%d %s", code, errOut)
+	if out, errOut, code := w.vouch("", "ack"); code != 1 || !strings.Contains(errOut, "fix them before acking") || !strings.Contains(out, "drops data") {
+		t.Fatalf("the refused ack must still show the findings: %d %q %s", code, out, errOut)
 	}
 	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*")); len(m) != 0 {
 		t.Fatalf("nothing may be signed: %v", m)
@@ -1135,7 +1135,10 @@ func TestStandardRepoUnchanged(t *testing.T) {
 	dir := w.signer()
 	w.setCodexOutput(minorFinding)
 	w.vouch("", "review")
-	w.vouch("", "ack")
+	out, _, _ := w.vouch("", "ack")
+	if f, a := strings.Index(out, "meh"), strings.Index(out, "acknowledged"); f < 0 || a < f || strings.Count(out, "meh") != 1 {
+		t.Fatalf("findings must be shown once, before the ack line: %q", out)
+	}
 	if _, errOut, code := w.vouch("", "gate"); code != 0 {
 		t.Fatalf("standard repo keeps ack.json acks: %d %s", code, errOut)
 	}
