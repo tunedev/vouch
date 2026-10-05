@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,9 +24,11 @@ const (
 	Identity   = "vouch"
 )
 
+// Signer signs through Cmd and verifies against Dir; Sudoers, when set, is the sudoers rule Cmd relies on.
 type Signer struct {
 	Dir     string
 	Cmd     []string
+	Sudoers string
 	Timeout time.Duration
 }
 
@@ -35,10 +38,11 @@ func FromEnv(getenv func(string) string, timeout time.Duration) Signer {
 	if dir == "" {
 		dir = DefaultDir
 	}
+	sudoers := ""
 	if cmd == "" {
-		cmd = DefaultCmd
+		cmd, sudoers = DefaultCmd, SudoersPath
 	}
-	return Signer{Dir: dir, Cmd: strings.Fields(cmd), Timeout: timeout}
+	return Signer{Dir: dir, Cmd: strings.Fields(cmd), Sudoers: sudoers, Timeout: timeout}
 }
 
 // AllowedSignersLine is the allowed_signers entry trusting pub for vouch acks.
@@ -46,10 +50,20 @@ func AllowedSignersLine(pub string) string {
 	return Identity + ` namespaces="` + Namespace + `" ` + strings.TrimSpace(pub) + "\n"
 }
 
-// Ready reports whether the signer has been set up on this machine.
+// Ready reports whether the signer has been set up on this machine: its public key, the signer binary
+// (Cmd's last element) and, when set, the sudoers rule. A file that cannot be stat'ed for lack of
+// permission counts as present.
 func (s Signer) Ready() error {
-	if _, err := os.Stat(filepath.Join(s.Dir, "signing_key.pub")); err != nil {
-		return fmt.Errorf("the ack signer is not set up (%s): run: sudo /usr/local/bin/vouch setup-signer", s.Dir)
+	if len(s.Cmd) == 0 {
+		return errors.New("no signer command configured")
+	}
+	for _, path := range []string{filepath.Join(s.Dir, "signing_key.pub"), s.Cmd[len(s.Cmd)-1], s.Sudoers} {
+		if path == "" {
+			continue
+		}
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the ack signer is not set up (%s missing): run: sudo /usr/local/bin/vouch setup-signer", path)
+		}
 	}
 	return nil
 }

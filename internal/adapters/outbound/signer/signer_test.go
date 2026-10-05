@@ -102,7 +102,7 @@ func TestSignRunsTheConfiguredCommand(t *testing.T) {
 }
 
 func TestReadyNamesSetup(t *testing.T) {
-	if err := (Signer{Dir: t.TempDir()}).Ready(); err == nil || !strings.Contains(err.Error(), "sudo /usr/local/bin/vouch setup-signer") {
+	if err := (Signer{Dir: t.TempDir(), Cmd: []string{"/bin/sh"}}).Ready(); err == nil || !strings.Contains(err.Error(), "sudo /usr/local/bin/vouch setup-signer") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -148,5 +148,37 @@ func TestVerifiedRejectsOtherTrees(t *testing.T) {
 func TestSignWithEmptyCmdErrors(t *testing.T) {
 	if err := (Signer{Cmd: []string{}}).Sign(context.Background(), review.NewAckStatement(meta(), time.Now())); err == nil {
 		t.Fatal("empty command accepted")
+	}
+}
+
+func TestReadyRequiresSignerBinary(t *testing.T) {
+	dir := keyDir(t)
+	if err := (Signer{Dir: dir, Cmd: []string{"sudo", filepath.Join(dir, "absent")}}).Ready(); err == nil || !strings.Contains(err.Error(), "setup-signer") {
+		t.Fatalf("missing signer binary: got %v", err)
+	}
+	if err := (Signer{Dir: dir, Cmd: []string{"sudo", filepath.Join(dir, "signing_key.pub")}}).Ready(); err != nil {
+		t.Fatalf("present signer binary: %v", err)
+	}
+}
+
+func TestReadyRequiresSudoersRule(t *testing.T) {
+	dir := keyDir(t)
+	cmd := []string{filepath.Join(dir, "signing_key.pub")}
+	if err := (Signer{Dir: dir, Cmd: cmd, Sudoers: filepath.Join(dir, "absent")}).Ready(); err == nil || !strings.Contains(err.Error(), "setup-signer") {
+		t.Fatalf("missing sudoers rule: got %v", err)
+	}
+	if err := (Signer{Dir: dir, Cmd: cmd, Sudoers: filepath.Join(dir, "allowed_signers")}).Ready(); err != nil {
+		t.Fatalf("present sudoers rule: %v", err)
+	}
+}
+
+func TestFromEnvChecksSudoersOnlyForDefaultCmd(t *testing.T) {
+	env := map[string]string{}
+	if s := FromEnv(func(k string) string { return env[k] }, time.Minute); s.Sudoers != SudoersPath {
+		t.Fatalf("default command must check %s, got %q", SudoersPath, s.Sudoers)
+	}
+	env["VOUCH_SIGNER_CMD"] = "/bin/true"
+	if s := FromEnv(func(k string) string { return env[k] }, time.Minute); s.Sudoers != "" {
+		t.Fatalf("a custom command has no sudoers rule, got %q", s.Sudoers)
 	}
 }
