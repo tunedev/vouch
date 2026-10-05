@@ -124,3 +124,16 @@ func TestWriteIndexKeepsMode(t *testing.T) {
 		t.Fatalf("state %+v", st)
 	}
 }
+
+func TestModeFailsClosedOnUnreadableState(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	if err := os.MkdirAll(s.RepoDir(repo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.RepoDir(repo), "repo.toml"), []byte("mode = = ["), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Mode(repo); got != review.Signed {
+		t.Fatalf("unparseable state gave %q, want signed", got)
+	}
+}

@@ -22,12 +22,14 @@ func TestStatementValidate(t *testing.T) {
 		t.Fatalf("a review without a tree key must ask for a refresh, got %v", err)
 	}
 	for name, mutate := range map[string]func(*AckStatement){
-		"version":   func(s *AckStatement) { s.V = 2 },
-		"repo":      func(s *AckStatement) { s.Repo = "" },
-		"key":       func(s *AckStatement) { s.Key = "aaaa-bbbb" },
-		"head tree": func(s *AckStatement) { s.HeadTree = "xyz" },
-		"review id": func(s *AckStatement) { s.ReviewID = "../../etc/passwd" },
-		"time":      func(s *AckStatement) { s.SignedAt = time.Time{} },
+		"version":    func(s *AckStatement) { s.V = 2 },
+		"repo":       func(s *AckStatement) { s.Repo = "" },
+		"repo shape": func(s *AckStatement) { s.Repo = "a b/c/d" },
+		"long id":    func(s *AckStatement) { s.ReviewID = strings.Repeat("a", 200) },
+		"key":        func(s *AckStatement) { s.Key = "aaaa-bbbb" },
+		"head tree":  func(s *AckStatement) { s.HeadTree = "xyz" },
+		"review id":  func(s *AckStatement) { s.ReviewID = "../../etc/passwd" },
+		"time":       func(s *AckStatement) { s.SignedAt = time.Time{} },
 	} {
 		s := NewAckStatement(meta(), at)
 		mutate(&s)

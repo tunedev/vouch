@@ -219,8 +219,12 @@ func (s Store) WriteState(r review.RepoID, st RepoState) error {
 }
 
 // Mode is the repo's ack policy; a repo with no state, or no mode, is Standard.
+// State that exists but cannot be read is Signed.
 func (s Store) Mode(r review.RepoID) review.Mode {
-	st, _ := s.ReadState(r)
+	st, err := s.ReadState(r)
+	if err != nil {
+		return review.Signed
+	}
 	return review.ParseMode(st.Mode)
 }
 

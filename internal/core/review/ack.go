@@ -21,7 +21,8 @@ type AckStatement struct {
 var (
 	keyShape  = regexp.MustCompile(`^[0-9a-f]{12}-[0-9a-f]{12}$`)
 	treeShape = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
-	idShape   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.-]*$`)
+	idShape   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.-]{0,127}$`)
+	repoShape = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 )
 
 func NewAckStatement(m Meta, at time.Time) AckStatement {
@@ -37,8 +38,8 @@ func (s AckStatement) Validate() error {
 	switch {
 	case s.V != 1:
 		return fmt.Errorf("statement version %d, want 1", s.V)
-	case s.Repo == "":
-		return errors.New("statement has no repo")
+	case !repoShape.MatchString(s.Repo):
+		return fmt.Errorf("statement repo %q is not host/owner/name", s.Repo)
 	case !keyShape.MatchString(s.Key):
 		return fmt.Errorf("statement key %q is not <12 hex>-<12 hex>", s.Key)
 	case !treeShape.MatchString(s.HeadTree) || !treeShape.MatchString(s.BaseTree):
