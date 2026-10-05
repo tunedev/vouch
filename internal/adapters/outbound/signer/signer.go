@@ -1,0 +1,80 @@
+// Package signer signs ack statements through a separate signer identity and verifies them with ssh-keygen.
+package signer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tunedev/vouch/internal/core/review"
+	"github.com/tunedev/vouch/internal/run"
+)
+
+const (
+	DefaultDir = "/var/lib/vouch"
+	DefaultCmd = "sudo -u vouchack /usr/local/lib/vouch/vouch-sign"
+	Namespace  = "vouch-ack"
+	Identity   = "vouch"
+)
+
+type Signer struct {
+	Dir     string
+	Cmd     []string
+	Timeout time.Duration
+}
+
+// FromEnv is the production signer, with VOUCH_SIGNER_DIR and VOUCH_SIGNER_CMD as test seams.
+func FromEnv(getenv func(string) string, timeout time.Duration) Signer {
+	dir, cmd := getenv("VOUCH_SIGNER_DIR"), getenv("VOUCH_SIGNER_CMD")
+	if dir == "" {
+		dir = DefaultDir
+	}
+	if cmd == "" {
+		cmd = DefaultCmd
+	}
+	return Signer{Dir: dir, Cmd: strings.Fields(cmd), Timeout: timeout}
+}
+
+// AllowedSignersLine is the allowed_signers entry trusting pub for vouch acks.
+func AllowedSignersLine(pub string) string {
+	return Identity + ` namespaces="` + Namespace + `" ` + strings.TrimSpace(pub) + "\n"
+}
+
+// Ready reports whether the signer has been set up on this machine.
+func (s Signer) Ready() error {
+	if _, err := os.Stat(filepath.Join(s.Dir, "signing_key.pub")); err != nil {
+		return fmt.Errorf("the ack signer is not set up (%s): run: sudo vouch setup-signer", s.Dir)
+	}
+	return nil
+}
+
+// Sign passes the statement to the signer command, which prompts for the person's password.
+func (s Signer) Sign(ctx context.Context, st review.AckStatement) error {
+	if err := st.Validate(); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(st)
+	_, err := run.Cmd(ctx, s.Timeout, "", bytes.NewReader(b), s.Cmd[0], append(s.Cmd[1:], "sign")...)
+	return err
+}
+
+// Verified reports whether dir/acks holds a statement for m's review and key, signed by the signer's key.
+func (s Signer) Verified(ctx context.Context, m review.Meta) bool {
+	base := filepath.Join(s.Dir, "acks", m.ID)
+	body, err := os.ReadFile(base + ".json")
+	if err != nil {
+		return false
+	}
+	var st review.AckStatement
+	if json.Unmarshal(body, &st) != nil || st.ReviewID != m.ID || st.Key != m.Key || st.Repo != m.Repo.String() {
+		return false
+	}
+	_, err = run.Cmd(ctx, s.Timeout, "", bytes.NewReader(body), "ssh-keygen", "-Y", "verify",
+		"-f", filepath.Join(s.Dir, "allowed_signers"), "-I", Identity, "-n", Namespace, "-s", base+".json.sig")
+	return err == nil
+}
