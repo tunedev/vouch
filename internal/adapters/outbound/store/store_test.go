@@ -99,3 +99,28 @@ func TestAckIsLoadedWithTheReview(t *testing.T) {
 		t.Fatalf("ForKey after ack: %v %v", got.AckedAt, ok)
 	}
 }
+
+func TestModeDefaultsToStandardAndPersists(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	if got := s.Mode(repo); got != review.Standard {
+		t.Fatalf("default mode %q", got)
+	}
+	if err := s.SetMode(repo, review.Signed); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Mode(repo); got != review.Signed {
+		t.Fatalf("mode after SetMode %q", got)
+	}
+}
+
+func TestWriteIndexKeepsMode(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	s.SetMode(repo, review.Signed)
+	if err := s.WriteIndex(repo, "/c", "main", "/m/.gitnexus", "abc"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.ReadState(repo)
+	if st.Mode != "signed" || st.IndexedCommit != "abc" || st.Checkout != "/c" {
+		t.Fatalf("state %+v", st)
+	}
+}

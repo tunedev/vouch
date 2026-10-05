@@ -22,6 +22,7 @@ type RepoState struct {
 	DefaultBranch string `toml:"default_branch"`
 	IndexPath     string `toml:"index_path"`
 	IndexedCommit string `toml:"indexed_commit"`
+	Mode          string `toml:"mode,omitempty"`
 }
 
 func (s Store) RepoDir(r review.RepoID) string    { return filepath.Join(s.Home, "repos", r.Path()) }
@@ -215,4 +216,29 @@ func (s Store) WriteState(r review.RepoID, st RepoState) error {
 	}
 	defer f.Close()
 	return toml.NewEncoder(f).Encode(st)
+}
+
+// Mode is the repo's ack policy; a repo with no state, or no mode, is Standard.
+func (s Store) Mode(r review.RepoID) review.Mode {
+	st, _ := s.ReadState(r)
+	return review.ParseMode(st.Mode)
+}
+
+func (s Store) SetMode(r review.RepoID, m review.Mode) error {
+	st, err := s.ReadState(r)
+	if err != nil {
+		return err
+	}
+	st.Mode = string(m)
+	return s.WriteState(r, st)
+}
+
+// WriteIndex records the commit the GitNexus index was built from, keeping the rest of the state.
+func (s Store) WriteIndex(r review.RepoID, checkout, defaultBranch, indexPath, commit string) error {
+	st, err := s.ReadState(r)
+	if err != nil {
+		return err
+	}
+	st.Checkout, st.DefaultBranch, st.IndexPath, st.IndexedCommit = checkout, defaultBranch, indexPath, commit
+	return s.WriteState(r, st)
 }
