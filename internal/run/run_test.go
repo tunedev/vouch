@@ -43,3 +43,22 @@ func TestFailureLogsStderrTailWithContextAttrs(t *testing.T) {
 		t.Fatalf("record: %v", rec)
 	}
 }
+
+func TestFailureLogKeepsStderrHeadAndTail(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(logx.NewHandler(&buf, slog.LevelDebug)))
+	defer slog.SetDefault(prev)
+
+	Cmd(context.Background(), time.Minute, "", nil, "sh", "-c",
+		`echo "Analysis failed: the real reason" >&2; i=0; while [ $i -lt 400 ]; do echo "    at frame $i" >&2; i=$((i+1)); done; exit 1`)
+
+	var rec map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec); err != nil {
+		t.Fatalf("want one JSON line: %v\n%s", err, buf.String())
+	}
+	s := rec["stderr"].(string)
+	if !strings.Contains(s, "Analysis failed: the real reason") || !strings.Contains(s, "at frame 399") || len(s) > 4200 {
+		t.Fatalf("stderr excerpt (%d bytes) must keep the first and last lines:\n%s", len(s), s)
+	}
+}
