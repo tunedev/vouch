@@ -1422,3 +1422,19 @@ func TestRulesUsage(t *testing.T) {
 		t.Fatalf("usage must list rules amend:\n%s", errOut)
 	}
 }
+
+func TestIndexSizeLoggedAfterAnalyzeAndFacts(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	if _, errOut, code := w.vouch("", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	for _, after := range []string{"analyze", "facts"} {
+		if !w.logHas(func(l map[string]any) bool {
+			return l["msg"] == "index size" && l["after"] == after && l["lbug_bytes"] == float64(1234) &&
+				l["key"] == w.key() && l["repo"] == "github.com/acme/widget"
+		}) {
+			t.Errorf("no index size record after %s: %v", after, w.logLines())
+		}
+	}
+}

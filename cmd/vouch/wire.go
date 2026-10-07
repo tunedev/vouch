@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -106,13 +107,17 @@ func reviewSteps(cfg config.Config) app.ReviewSteps {
 			if err != nil || state.IndexedCommit == t.HeadSHA {
 				return err
 			}
-			if err := gn.Analyze(ctx, mirror, t.Repo.Alias()); err != nil {
+			err = gn.Analyze(ctx, mirror, t.Repo.Alias())
+			logIndexSize(ctx, mirror, "analyze")
+			if err != nil {
 				return err
 			}
 			return st.WriteIndex(t.Repo, t.Checkout, t.DefaultBranch, filepath.Join(mirror, ".gitnexus"), t.HeadSHA)
 		},
 		Facts: func(ctx context.Context, t review.Target, mirror string) string {
-			return gn.Facts(ctx, mirror, t.Repo.Alias(), t.MergeBase)
+			facts := gn.Facts(ctx, mirror, t.Repo.Alias(), t.MergeBase)
+			logIndexSize(ctx, mirror, "facts")
+			return facts
 		},
 		Diff: func(ctx context.Context, t review.Target, mirror string) (string, error) {
 			return g.Diff(ctx, mirror, t.MergeBase, t.HeadSHA)
@@ -375,4 +380,22 @@ func agentDocs(ctx context.Context, g gitx.Git, mirror string) string {
 		fmt.Fprintf(&b, "### %s\n%s\n\n", path, body)
 	}
 	return b.String()
+}
+
+// logIndexSize records the GitNexus database size and the index directory total, so growth can be traced to the run that caused it.
+func logIndexSize(ctx context.Context, mirror, after string) {
+	dir := filepath.Join(mirror, ".gitnexus")
+	var lbug, total int64
+	if fi, err := os.Stat(filepath.Join(dir, "lbug")); err == nil {
+		lbug = fi.Size()
+	}
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if fi, err := d.Info(); err == nil {
+				total += fi.Size()
+			}
+		}
+		return nil
+	})
+	slog.InfoContext(ctx, "index size", "after", after, "lbug_bytes", lbug, "dir_bytes", total)
 }

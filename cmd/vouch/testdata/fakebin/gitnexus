@@ -2,7 +2,7 @@
 # Fake gitnexus: canned detect-changes and impact output.
 echo "$1" >> "$FAKE_LOGS/gitnexus.calls"
 case "$1" in
-  analyze) exit 0 ;;
+  analyze) mkdir -p .gitnexus && head -c 1234 /dev/zero > .gitnexus/lbug; exit 0 ;;
   detect-changes) printf 'Changed symbols:\n  Function Add → calc.go\n' ;;
   impact) echo '{"byDepth":{"1":[{"name":"Main","filePath":"main.go","relationType":"CALLS","confidence":1}]}}' ;;
 esac

@@ -65,11 +65,11 @@ func Env() []string {
 	})
 }
 
-// tail keeps the last 2 KB of s, where a failing command's reason usually is.
+// tail keeps the first and last 2 KB of s: tools print their reason first and their stack last.
 func tail(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 2048 {
-		return s[len(s)-2048:]
+	if len(s) > 4096 {
+		return s[:2048] + "\n...\n" + s[len(s)-2048:]
 	}
 	return s
 }
