@@ -49,8 +49,9 @@ func Rank(syms []Symbol) (code, docs []Symbol) {
 	return code, docs
 }
 
+// Analyze rebuilds the mirror's index in full: GitNexus's incremental update accumulates stale edges until it fails.
 func (g GitNexus) Analyze(ctx context.Context, mirror, alias string) error {
-	_, err := run.Cmd(ctx, g.IndexTimeout, mirror, nil, g.Bin, "analyze", "--name", alias, "--index-only")
+	_, err := run.Cmd(ctx, g.IndexTimeout, mirror, nil, g.Bin, "analyze", "--force", "--name", alias, "--index-only")
 	return err
 }
 
