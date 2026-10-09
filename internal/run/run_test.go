@@ -62,3 +62,24 @@ func TestFailureLogKeepsStderrHeadAndTail(t *testing.T) {
 		t.Fatalf("stderr excerpt (%d bytes) must keep the first and last lines:\n%s", len(s), s)
 	}
 }
+
+func TestFailureKeepsReasonPrintedOnStdout(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(logx.NewHandler(&buf, slog.LevelDebug)))
+	defer slog.SetDefault(prev)
+
+	_, err := Cmd(context.Background(), time.Minute, "", nil, "sh", "-c",
+		`r=real; echo "warning: noise" >&2; echo "LadybugDB: the $r reason"; exit 1`)
+
+	if err == nil || !strings.Contains(err.Error(), "LadybugDB: the real reason") {
+		t.Fatalf("error must carry the stdout reason: %v", err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec); err != nil {
+		t.Fatalf("want one JSON line: %v\n%s", err, buf.String())
+	}
+	if s, _ := rec["stdout"].(string); !strings.Contains(s, "LadybugDB: the real reason") {
+		t.Fatalf("record must carry the stdout excerpt: %v", rec)
+	}
+}

@@ -19,7 +19,8 @@ var ErrTimeout = errors.New("timed out")
 
 // Cmd runs name in dir, with Env, and returns stdout. Errors carry the command line and stderr.
 // After the timeout it waits at most 5s more for children still holding the output pipes.
-// Every run is logged: DEBUG on success, WARN with the stderr tail on failure.
+// Every run is logged: DEBUG on success, WARN with stderr and stdout excerpts on failure. A failure's
+// error also carries the stdout excerpt, since some tools print their reason there.
 func Cmd(ctx context.Context, timeout time.Duration, dir string, stdin io.Reader, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -41,8 +42,12 @@ func Cmd(ctx context.Context, timeout time.Duration, dir string, stdin io.Reader
 		return out, fmt.Errorf("%s %s: %w after %s", name, strings.Join(args, " "), ErrTimeout, timeout)
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "exec failed", append(attrs, "stderr", tail(stderr.String()))...)
-		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		slog.WarnContext(ctx, "exec failed", append(attrs, "stderr", tail(stderr.String()), "stdout", tail(string(out)))...)
+		err = fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		if s := tail(string(out)); s != "" {
+			err = fmt.Errorf("%w\nstdout: %s", err, s)
+		}
+		return out, err
 	}
 	slog.DebugContext(ctx, "exec", attrs...)
 	return out, nil
