@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fake gitnexus: canned detect-changes and impact output.
-echo "$1" >> "$FAKE_LOGS/gitnexus.calls"
+echo "$*" >> "$FAKE_LOGS/gitnexus.calls"
 case "$1" in
   analyze) mkdir -p .gitnexus && head -c 1234 /dev/zero > .gitnexus/lbug; exit 0 ;;
   detect-changes) printf 'Changed symbols:\n  Function Add → calc.go\n' ;;

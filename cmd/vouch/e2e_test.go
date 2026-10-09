@@ -1438,3 +1438,18 @@ func TestIndexSizeLoggedAfterAnalyzeAndFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexIsAlwaysAFullRebuild(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	if _, errOut, code := w.vouch("", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	calls, err := os.ReadFile(filepath.Join(w.logs, "gitnexus.calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), "analyze --force --name acme__widget --index-only") {
+		t.Fatalf("analyze must force a full rebuild:\n%s", calls)
+	}
+}
