@@ -16,6 +16,8 @@ import (
 	"github.com/tunedev/vouch/internal/run"
 )
 
+// ErrNoPR means no pull request exists for the checkout, including a checkout whose
+// remotes are not on a GitHub host.
 var ErrNoPR = errors.New("no pull request")
 
 type PR struct {
@@ -37,7 +39,8 @@ func (g GitHub) PRView(ctx context.Context, dir, arg string) (PR, error) {
 	args = append(args, "--json", "number,title,body,url,headRefOid,baseRefOid")
 	out, err := run.Cmd(ctx, g.Timeout, dir, nil, "gh", args...)
 	if err != nil {
-		if strings.Contains(err.Error(), "no pull requests found") {
+		if strings.Contains(err.Error(), "no pull requests found") ||
+			strings.Contains(err.Error(), "point to a known GitHub host") {
 			return PR{}, ErrNoPR
 		}
 		return PR{}, err
