@@ -122,19 +122,22 @@ func AcceptRules(ctx context.Context, s AcceptSteps, dir string) (Proposal, bool
 	if err != nil {
 		return Proposal{}, false, err
 	}
-	md, ok, err := s.Draft(repo)
-	if err != nil {
-		return Proposal{}, false, err
-	}
-	if !ok {
-		return Proposal{}, false, fmt.Errorf("no pending draft for %s: run vouch init or vouch rules amend", repo)
-	}
 	current, err := s.Rules(repo)
 	mode := AmendRules
 	if errors.Is(err, review.ErrNoRules) {
 		mode = InitRules
 	} else if err != nil {
 		return Proposal{}, false, err
+	}
+	md, ok, err := s.Draft(repo)
+	if err != nil {
+		return Proposal{}, false, err
+	}
+	switch {
+	case !ok && mode == AmendRules:
+		return Proposal{}, false, fmt.Errorf("%s's rules are already active and no draft is pending: change them with vouch rules amend", repo)
+	case !ok:
+		return Proposal{}, false, fmt.Errorf("%s has no rules and no pending draft: draft them with vouch init", repo)
 	}
 	return decideRules(ctx, Proposal{Repo: repo, Mode: mode, Current: current, Draft: review.RulesDraft{Markdown: md}}, s.Approve, s.Activate)
 }
