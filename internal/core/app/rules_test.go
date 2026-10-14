@@ -127,7 +127,8 @@ func TestAcceptRules(t *testing.T) {
 		wantActivated bool
 		wantMode      RulesMode
 	}{
-		{"no draft", false, "", true, "vouch init", false, ""},
+		{"no draft, no rules", false, "", true, "has no rules and no pending draft: draft them with vouch init", false, ""},
+		{"no draft, rules active", false, "# old\n", true, "already active and no draft is pending: change them with vouch rules amend", false, ""},
 		{"declined", true, "", false, "", false, InitRules},
 		{"init approved", true, "", true, "", true, InitRules},
 		{"amend approved", true, "# old\n", true, "", true, AmendRules},
@@ -148,7 +149,7 @@ func TestAcceptRules(t *testing.T) {
 			}
 			p, ok, err := AcceptRules(context.Background(), s, "")
 			if c.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "vouch rules amend") {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("err %v", err)
 				}
 				return
