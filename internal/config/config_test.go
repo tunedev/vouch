@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tunedev/vouch/internal/core/review"
 )
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -71,5 +73,52 @@ func TestLogLevelFromEnvAndValidated(t *testing.T) {
 	}
 	if _, err := Load(t.TempDir(), env("loud")); err == nil {
 		t.Fatal("unknown level must fail validation")
+	}
+}
+var widget = review.RepoID{Host: "github.com", Owner: "acme", Name: "widget"}
+
+func TestRepoTableOverridesOnlyItsKeys(t *testing.T) {
+	home := t.TempDir()
+	os.WriteFile(filepath.Join(home, "config.toml"), []byte(`gate_severity = "major"
+post_wait = "1m"
+
+[repos."github.com/acme/widget"]
+gate_severity = "minor"
+ack_below = false
+`), 0o644)
+	c, err := Load(home, env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := review.Policy{GateSeverity: review.Minor, AckBelow: false, PostReviews: false, PostWait: time.Minute}
+	if got := c.For(widget); got != want {
+		t.Fatalf("widget: got %+v want %+v", got, want)
+	}
+	other := review.RepoID{Host: "github.com", Owner: "acme", Name: "other"}
+	want = review.Policy{GateSeverity: review.Major, AckBelow: true, PostReviews: false, PostWait: time.Minute}
+	if got := c.For(other); got != want {
+		t.Fatalf("other: got %+v want %+v", got, want)
+	}
+	d := c.Describe(widget)
+	for _, line := range []string{`gate_severity = "minor"  # repo`, `ack_below = false  # repo`, `post_reviews = false  # global`, `post_wait = "1m0s"  # global`} {
+		if !strings.Contains(d, line) {
+			t.Errorf("describe missing %q:\n%s", line, d)
+		}
+	}
+}
+
+func TestRepoTableValidation(t *testing.T) {
+	for _, c := range []struct{ toml, want string }{
+		{"[repos.\"github.com/acme/widget\"]\ncolour = \"red\"\n", `unknown key(s): repos."github.com/acme/widget".colour`},
+		{"[repos.\"github.com/acme/widget\"]\ngate_severity = \"huge\"\n", `repos."github.com/acme/widget": gate_severity must be blocker|major|minor|nit, got "huge"`},
+		{"[repos.\"acme/widget\"]\nack_below = false\n", `repos."acme/widget": repo id must be host/owner/name`},
+		{"[repos.\"github.com/acme/widget\"]\npost_wait = \"0s\"\n", `repos."github.com/acme/widget": post_wait must be positive`},
+		{"post_wait = \"0s\"\n", "post_wait must be positive"},
+	} {
+		home := t.TempDir()
+		os.WriteFile(filepath.Join(home, "config.toml"), []byte(c.toml), 0o644)
+		if _, err := Load(home, env(nil)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: want %q, got %v", c.toml, c.want, err)
+		}
 	}
 }
