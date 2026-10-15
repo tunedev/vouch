@@ -75,6 +75,7 @@ func TestLogLevelFromEnvAndValidated(t *testing.T) {
 		t.Fatal("unknown level must fail validation")
 	}
 }
+
 var widget = review.RepoID{Host: "github.com", Owner: "acme", Name: "widget"}
 
 func TestRepoTableOverridesOnlyItsKeys(t *testing.T) {

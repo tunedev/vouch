@@ -329,7 +329,7 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 		return fail(err)
 	}
 	fmt.Printf("vouch: acknowledged review %s\n", rv.Meta.ID)
-	if min, _ := review.ParseSeverity(cfg.GateSeverity); len(rv.Result.AtOrAbove(min)) > 0 {
+	if min := cfg.For(rv.Meta.Repo).GateSeverity; len(rv.Result.AtOrAbove(min)) > 0 {
 		fmt.Printf("vouch: findings at %s or above still need fixing before the push will pass\n", min)
 	}
 	return 0

@@ -26,7 +26,7 @@ type GateSteps struct {
 	Running  func(key string) (time.Time, bool)
 	Failed   func(key string) (string, bool)
 	Now      func() time.Time
-	Min      review.Severity
+	Policy   func(repo review.RepoID) review.Policy
 	Enabled  bool
 	Mode     func(repo review.RepoID) review.Mode
 	Verified func(ctx context.Context, m review.Meta) bool
@@ -84,7 +84,7 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 		return Decision{Rule: "error", Reason: "vouch: " + err.Error()}
 	}
 	if ok {
-		return judge(rv, s.Min, acked(ctx, s, repo, rv), s.Mode(repo))
+		return judge(rv, s.Policy(repo), acked(ctx, s, repo, rv), s.Mode(repo))
 	}
 	if started, ok := s.Running(key); ok {
 		return Decision{Rule: "running", Reason: fmt.Sprintf("vouch: review %s running for %s, retry when done",
@@ -111,14 +111,17 @@ func acked(ctx context.Context, s GateSteps, repo review.RepoID, rv review.Revie
 	return !rv.AckedAt.IsZero()
 }
 
-func judge(rv review.Review, min review.Severity, acked bool, mode review.Mode) Decision {
-	if blocking := rv.Result.AtOrAbove(min); len(blocking) > 0 {
+func judge(rv review.Review, p review.Policy, acked bool, mode review.Mode) Decision {
+	if blocking := rv.Result.AtOrAbove(p.GateSeverity); len(blocking) > 0 {
 		return Decision{Rule: "blocking", Reason: listFindings(
-			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), min), blocking) +
+			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), p.GateSeverity), blocking) +
 			"Fix them, commit, run vouch review, then retry."}
 	}
 	if len(rv.Result.Findings) == 0 {
 		return Decision{Allow: true, Rule: "clean"}
+	}
+	if !p.AckBelow {
+		return Decision{Allow: true, Rule: "below-threshold"}
 	}
 	if acked {
 		return Decision{Allow: true, Rule: "acked"}

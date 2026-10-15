@@ -19,13 +19,13 @@ type AckSteps struct {
 	Show     func(rv review.Review)
 	Ack      func(id string, at time.Time) error
 	Sign     func(ctx context.Context, st review.AckStatement) error
-	Min      review.Severity
+	Policy   func(repo review.RepoID) review.Policy
 	Now      func() time.Time
 }
 
 // Ack records that a person has seen the findings of review id, or of the review for dir's HEAD when id is empty.
 // It shows the review before acting on it. A standard repo records ack.json; a signed repo refuses findings
-// at or above Min and has the signer sign.
+// at or above the repo's gate severity and has the signer sign.
 func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
 	rv, err := ackTarget(ctx, s, dir, id)
 	if err != nil {
@@ -46,8 +46,9 @@ func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error)
 }
 
 func sign(ctx context.Context, s AckSteps, rv review.Review) error {
-	if blocking := rv.Result.AtOrAbove(s.Min); len(blocking) > 0 {
-		return fmt.Errorf("review %s has %d finding(s) at %s or above: fix them before acking", rv.Meta.ID, len(blocking), s.Min)
+	min := s.Policy(rv.Meta.Repo).GateSeverity
+	if blocking := rv.Result.AtOrAbove(min); len(blocking) > 0 {
+		return fmt.Errorf("review %s has %d finding(s) at %s or above: fix them before acking", rv.Meta.ID, len(blocking), min)
 	}
 	return s.Sign(ctx, review.NewAckStatement(rv.Meta, s.Now()))
 }
