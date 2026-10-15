@@ -76,6 +76,7 @@ vouch review [target]   review and archive; target: PR number or URL, branch, ba
   --refresh             review again even when the code has an archived review
   --reviewer codex|claude, --model <name>   override the config for this run
 vouch post <id>         publish an archived review to its PR
+  --await               wait up to post_wait for an open PR whose head is the reviewed commit
 vouch ack [id]          acknowledge a review's findings; only you, never Claude
 vouch gate              exit 0 if the code at HEAD has a review that passes (acked counts)
 vouch gate --pre-push   the same for each sha in git's pre-push stdin
@@ -84,7 +85,10 @@ vouch rules accept      activate the pending draft (in your terminal)
 vouch rules edit        open rules.md in $EDITOR
 vouch rules amend "<intent>"   have the reviewer draft a change to rules.md
 vouch list              archived reviews for this repo
-vouch config            resolved config
+vouch config            resolved config, and this repo's policy
+vouch repo              this repo's gate policy and where each value comes from
+vouch repo set <key> <value>   set gate_severity, ack_below, post_reviews or post_wait (only you)
+vouch repo unset <key>  fall back to the global value
 vouch install-hook [--git]   add the Claude Code hooks, or with --git the global git hooks
 ```
 
@@ -107,6 +111,26 @@ running, if it failed, or if it has findings at or above `gate_severity` (fix th
 Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you have
 read them; Claude's hook refuses to run `vouch ack` itself, a guardrail for a cooperative agent rather than a security boundary. An ack belongs to the
 review, so it survives an amend that leaves the code unchanged.
+
+### Per-repo policy
+
+Each repo can override the global keys:
+
+    vouch repo                              # show this repo's policy and where each value comes from
+    vouch repo set gate_severity major      # findings at or above major block the push
+    vouch repo set ack_below false          # findings below it pass without an ack
+    vouch repo set post_reviews true        # after a push, post those findings to the PR as a vouch review
+    vouch repo unset gate_severity          # back to the global value
+
+The values live in `[repos."<host>/<owner>/<repo>"]` tables in `~/.vouch/config.toml`;
+`vouch repo set` rewrites that file, keeping values but not comments. With `post_reviews`,
+the pre-push hook starts `vouch post --await`, which waits up to `post_wait` (default 3m)
+for an open PR whose head is the pushed commit, then posts one COMMENT review. Its output
+goes to `~/.vouch/logs/post.log`.
+
+Claude's hook refuses `vouch repo set` and `unset`, and any edit or shell write to files
+under `~/.vouch`. Like the `vouch ack` refusal, this is a guardrail: rerun
+`vouch install-hook` once so the hook also sees Claude's file tools.
 
 ## Signed acks (opt-in per repo)
 
