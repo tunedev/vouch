@@ -93,3 +93,29 @@ func (g GitHub) Publish(ctx context.Context, p ports.Publication) (string, error
 	}
 	return resp.HTMLURL, json.Unmarshal(out, &resp)
 }
+
+// PRsForHead lists the open pull requests in repo whose head is sha.
+func (g GitHub) PRsForHead(ctx context.Context, repo review.RepoID, sha string) ([]int, error) {
+	path := fmt.Sprintf("repos/%s/%s/commits/%s/pulls", repo.Owner, repo.Name, sha)
+	out, err := run.Cmd(ctx, g.Timeout, "", nil, "gh", "api", "--hostname", repo.Host, path)
+	if err != nil {
+		return nil, err
+	}
+	var prs []struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(out, &prs); err != nil {
+		return nil, err
+	}
+	var open []int
+	for _, p := range prs {
+		if p.State == "open" && p.Head.SHA == sha {
+			open = append(open, p.Number)
+		}
+	}
+	return open, nil
+}

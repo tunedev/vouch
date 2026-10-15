@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +118,42 @@ func TestGateBelowThresholdPassesWithoutAck(t *testing.T) {
 	s.ForKey = func(review.RepoID, string) (review.Review, bool, error) { return rv, true, nil }
 	if d := Gate(context.Background(), s, "", head); d.Allow || d.Rule != "blocking" || !strings.Contains(d.Reason, "at major or above") {
 		t.Fatalf("major at major: %+v", d)
+	}
+}
+
+func TestGateStartsPosterOnlyWhenWorthIt(t *testing.T) {
+	minor := []review.Finding{{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}
+	for _, c := range []struct {
+		name     string
+		post     bool
+		findings []review.Finding
+		posted   string
+		nilStep  bool
+		want     []string
+	}{
+		{"opted in", true, minor, "", false, []string{"r1"}},
+		{"not opted in", false, minor, "", false, nil},
+		{"clean", true, nil, "", false, nil},
+		{"already posted", true, minor, "https://x", false, nil},
+		{"no poster step", true, minor, "", true, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rv := review.Review{Meta: review.Meta{ID: "r1", PostedURL: c.posted}, Result: review.Result{Findings: c.findings}}
+			s := gateWith(rv, true)
+			s.Policy = func(review.RepoID) review.Policy {
+				return review.Policy{GateSeverity: review.Major, AckBelow: false, PostReviews: c.post}
+			}
+			var started []string
+			s.StartPoster = func(_ context.Context, id string) error { started = append(started, id); return nil }
+			if c.nilStep {
+				s.StartPoster = nil
+			}
+			if d := Gate(context.Background(), s, "", head); !d.Allow {
+				t.Fatalf("%+v", d)
+			}
+			if !slices.Equal(started, c.want) {
+				t.Fatalf("started %v want %v", started, c.want)
+			}
+		})
 	}
 }

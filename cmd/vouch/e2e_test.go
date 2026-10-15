@@ -1524,3 +1524,33 @@ func TestHookDeniesAgentWritesToVouchHome(t *testing.T) {
 		}
 	}
 }
+
+func TestPrePushPostsFindingsBelowThreshold(t *testing.T) {
+	w := newWorld(t)
+	if _, errOut, code := w.vouch("", "install-hook", "--git"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	w.writeRules()
+	for _, kv := range [][2]string{{"gate_severity", "major"}, {"ack_below", "false"}, {"post_reviews", "true"}, {"post_wait", "5s"}} {
+		if _, errOut, code := w.vouch("", "repo", "set", kv[0], kv[1]); code != 0 {
+			t.Fatalf("repo set %s: %d %s", kv[0], code, errOut)
+		}
+	}
+	w.setCodexOutput(`{"verdict":"ok","findings":[{"path":"calc.go","line":4,"severity":"minor","body":"meh","evidence":"e"}]}`)
+	if _, errOut, code := w.vouch("", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	sha := w.git(w.checkout, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(w.logs, "pulls.json"), []byte(fmt.Sprintf(`[{"number":7,"state":"open","head":{"sha":%q}}]`, sha)), 0o644)
+	w.setPRHead(sha)
+	if out, err := w.gitErr(w.checkout, "push", "-q", "origin", "feat"); err != nil {
+		t.Fatalf("a minor finding under major must push without an ack: %v\n%s", err, out)
+	}
+	w.waitFor("the poster to publish", func() bool { return w.count("gh-api.calls") > 0 })
+	if p, raw := w.payload(); p.Event != "COMMENT" || p.CommitID != sha || !strings.Contains(raw, "meh") {
+		t.Fatalf("posted review: %s", raw)
+	}
+	if args, _ := os.ReadFile(filepath.Join(w.logs, "gh-pulls.args")); !strings.Contains(string(args), "repos/acme/widget/commits/"+sha+"/pulls") {
+		t.Fatalf("pulls lookup: %s", args)
+	}
+}

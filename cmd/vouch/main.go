@@ -33,7 +33,7 @@ const usage = `usage: vouch <command>
     --background        review HEAD in a detached process and return
     --refresh           review again even when the code has an archived review
     --reviewer, --model override the configured reviewer and model
-  post <review-id>    publish an archived review to its PR
+  post [--await] <review-id>   publish an archived review to its PR; --await waits for the PR to reach its commit
   ack [review-id]     acknowledge a review's findings (user only)
   setup-signer [--rotate]   (root, from /usr/local/bin) create the ack signer, or replace its key
   secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
@@ -269,7 +269,11 @@ func cmdGate(ctx context.Context, cfg config.Config, args []string) int {
 		revs = githooks.PushedRevs(os.Stdin)
 	}
 	cwd, _ := os.Getwd()
-	d := app.Gate(ctx, gateSteps(cfg), cwd, revs)
+	steps := gateSteps(cfg)
+	if *prePush {
+		steps.StartPoster = startPoster(cfg, cwd)
+	}
+	d := app.Gate(ctx, steps, cwd, revs)
 	if d.Allow {
 		return 0
 	}
@@ -301,9 +305,18 @@ func cmdList(ctx context.Context, cfg config.Config) int {
 func cmdPost(ctx context.Context, cfg config.Config, args []string) int {
 	fs := flag.NewFlagSet("post", flag.ContinueOnError)
 	pr := fs.Int("pr", 0, "pull request number, when the review was of local commits")
+	await := fs.Bool("await", false, "wait for an open PR whose head is the reviewed commit, then post to it")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: vouch post [--pr N] <review-id>")
+		fmt.Fprintln(os.Stderr, "usage: vouch post [--await] [--pr N] <review-id>")
 		return 2
+	}
+	if *await {
+		out, err := app.AwaitPost(ctx, awaitSteps(cfg), fs.Arg(0))
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(os.Stderr, "vouch: post:", out)
+		return 0
 	}
 	if err := preflight(ctx, cfg, "git", "gh"); err != nil {
 		return fail(err)

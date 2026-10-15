@@ -281,30 +281,70 @@ func start(st store.Store, childArgs []string) func(ctx context.Context, dir, ke
 }
 
 func spawn(ctx context.Context, st store.Store, lock *os.File, dir, key string, childArgs []string) (int, error) {
+	return detach(ctx, dir, st.LogPath(key), []*os.File{lock}, append([]string{"review", "--lock-key", key}, childArgs...)...)
+}
+
+// detach starts vouch with args in its own session in dir, appending its output to logPath. extra are
+// inherited from fd 3.
+func detach(ctx context.Context, dir, logPath string, extra []*os.File, args ...string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 0, err
 	}
-	if err := os.MkdirAll(filepath.Dir(st.LogPath(key)), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return 0, err
 	}
-	f, err := os.OpenFile(st.LogPath(key), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
-	c := exec.Command(exe, append([]string{"review", "--lock-key", key}, childArgs...)...)
+	c := exec.Command(exe, args...)
 	c.Dir, c.Env, c.Stdout, c.Stderr = dir, runner.Env(), f, f
-	c.ExtraFiles = []*os.File{lock}
+	c.ExtraFiles = extra
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := c.Start(); err != nil {
 		return 0, err
 	}
 	pid := c.Process.Pid
 	if err := c.Process.Release(); err != nil {
-		slog.ErrorContext(ctx, "background release", "error", err.Error())
+		slog.ErrorContext(ctx, "detach release", "error", err.Error())
 	}
 	return pid, nil
+}
+
+// startPoster runs `vouch post --await <id>` detached from the push, appending to <home>/logs/post.log.
+func startPoster(cfg config.Config, dir string) func(ctx context.Context, id string) error {
+	return func(ctx context.Context, id string) error {
+		pid, err := detach(ctx, dir, filepath.Join(cfg.Home, "logs", "post.log"), nil, "post", "--await", id)
+		if err == nil {
+			slog.InfoContext(ctx, "poster spawned", "review_id", id, "child_pid", pid)
+		}
+		return err
+	}
+}
+
+func awaitSteps(cfg config.Config) app.AwaitSteps {
+	ps := postSteps(cfg)
+	return app.AwaitSteps{
+		Load:       store.Store{Home: cfg.Home}.Load,
+		Policy:     cfg.For,
+		PRsForHead: github.GitHub{Timeout: cfg.CallTimeout.Duration}.PRsForHead,
+		Post:       func(ctx context.Context, id string, pr int) (string, error) { return app.Post(ctx, ps, id, pr) },
+		Sleep:      sleep,
+		Every:      10 * time.Second,
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func rulesSteps(cfg config.Config) app.RulesSteps {
