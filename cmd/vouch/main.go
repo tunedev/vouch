@@ -43,6 +43,9 @@ const usage = `usage: vouch <command>
   rules amend "<intent>"   have the reviewer draft a change to rules.md
   rules accept        activate the pending draft (in your terminal)
   rules edit          open rules.md in $EDITOR
+  repo                show this repo's gate policy
+  repo set <key> <value>   set gate_severity, ack_below, post_reviews or post_wait for this repo (user only)
+  repo unset <key>    fall back to the global value of key
   list                list archived reviews for this repo
   config              print the resolved config
   hook                Claude Code PreToolUse and PostToolUse entrypoint (reads JSON on stdin)
@@ -90,8 +93,9 @@ func run(args []string) int {
 	ctx := logx.With(context.Background(), "cmd", args[0], "pid", os.Getpid(), "version", version())
 	switch args[0] {
 	case "config":
-		fmt.Print(cfg.String())
-		return 0
+		return cmdConfig(ctx, cfg)
+	case "repo":
+		return cmdRepo(ctx, cfg, args[1:])
 	case "review":
 		return cmdReview(ctx, cfg, args[1:])
 	case "post":
@@ -558,5 +562,43 @@ func editRules(ctx context.Context, cfg config.Config) int {
 	if err := runEditor(st.RulesPath(repo)); err != nil {
 		return fail(err)
 	}
+	return 0
+}
+
+// cmdConfig prints the resolved config and, inside a repo, that repo's effective policy.
+func cmdConfig(ctx context.Context, cfg config.Config) int {
+	fmt.Print(cfg.String())
+	cwd, _ := os.Getwd()
+	if repo, err := checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd); err == nil {
+		fmt.Printf("\n# policy for %s\n%s", repo, cfg.Describe(repo))
+	}
+	return 0
+}
+
+const repoUsage = "usage: vouch repo [set <key> <value> | unset <key>]"
+
+func cmdRepo(ctx context.Context, cfg config.Config, args []string) int {
+	cwd, _ := os.Getwd()
+	repo, err := checkoutRepo(gitx.Git{Timeout: cfg.CallTimeout.Duration})(ctx, cwd)
+	if err != nil {
+		return fail(err)
+	}
+	switch {
+	case len(args) == 0:
+		fmt.Printf("# policy for %s\n%s", repo, cfg.Describe(repo))
+		return 0
+	case len(args) == 3 && args[0] == "set":
+		err = config.SetRepoKey(cfg.Home, repo, args[1], args[2])
+	case len(args) == 2 && args[0] == "unset":
+		err = config.UnsetRepoKey(cfg.Home, repo, args[1])
+	default:
+		fmt.Fprintln(os.Stderr, repoUsage)
+		return 2
+	}
+	if err != nil {
+		return fail(err)
+	}
+	slog.InfoContext(ctx, "repo policy", "repo", repo.String(), "change", strings.Join(args, " "))
+	fmt.Printf("vouch: %s: %s\n", repo, strings.Join(args, " "))
 	return 0
 }
