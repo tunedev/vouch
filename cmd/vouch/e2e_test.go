@@ -1453,3 +1453,24 @@ func TestIndexIsAlwaysAFullRebuild(t *testing.T) {
 		t.Fatalf("analyze must force a full rebuild:\n%s", calls)
 	}
 }
+
+func (w *world) writeConfig(body string) {
+	os.MkdirAll(w.home, 0o755)
+	os.WriteFile(filepath.Join(w.home, "config.toml"), []byte(body), 0o644)
+}
+
+func TestRepoPolicyLetsFindingsBelowThresholdPass(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.writeConfig("[repos.\"github.com/acme/widget\"]\ngate_severity = \"major\"\nack_below = false\n")
+	w.setCodexOutput(`{"verdict":"ok","findings":[{"path":"calc.go","line":4,"severity":"minor","body":"meh","evidence":"e"}]}`)
+	w.vouch("", "review")
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("minor under major must pass without an ack: %d %s", code, errOut)
+	}
+	w.setCodexOutput(`{"verdict":"no","findings":[{"path":"calc.go","line":4,"severity":"major","body":"leaks","evidence":"e"}]}`)
+	w.vouch("", "review", "--refresh")
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "at major or above") {
+		t.Fatalf("major must block: %d %s", code, errOut)
+	}
+}

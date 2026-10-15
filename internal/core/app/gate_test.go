@@ -22,7 +22,7 @@ func gateWith(rv review.Review, found bool) GateSteps {
 		Running:  func(string) (time.Time, bool) { return time.Time{}, false },
 		Failed:   func(string) (string, bool) { return "", false },
 		Now:      time.Now,
-		Min:      review.Blocker,
+		Policy:   func(review.RepoID) review.Policy { return review.Policy{GateSeverity: review.Blocker, AckBelow: true} },
 		Enabled:  true,
 		Mode:     func(review.RepoID) review.Mode { return review.Standard },
 		Verified: func(context.Context, review.Meta) bool { return false },
@@ -102,5 +102,20 @@ func TestSignedRepoTrustsOnlyVerifiedAcks(t *testing.T) {
 	s.Verified = func(context.Context, review.Meta) bool { return true }
 	if d := Gate(context.Background(), s, "", []string{"HEAD"}); !d.Allow || d.Rule != "acked" {
 		t.Fatalf("verified ack must allow: %+v", d)
+	}
+}
+
+func TestGateBelowThresholdPassesWithoutAck(t *testing.T) {
+	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: []review.Finding{
+		{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}}}
+	s := gateWith(rv, true)
+	s.Policy = func(review.RepoID) review.Policy { return review.Policy{GateSeverity: review.Major, AckBelow: false} }
+	if d := Gate(context.Background(), s, "", head); !d.Allow || d.Rule != "below-threshold" {
+		t.Fatalf("minor under major: %+v", d)
+	}
+	rv.Result.Findings[0].Severity = review.Major
+	s.ForKey = func(review.RepoID, string) (review.Review, bool, error) { return rv, true, nil }
+	if d := Gate(context.Background(), s, "", head); d.Allow || d.Rule != "blocking" || !strings.Contains(d.Reason, "at major or above") {
+		t.Fatalf("major at major: %+v", d)
 	}
 }

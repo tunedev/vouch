@@ -158,7 +158,6 @@ func ackSteps(cfg config.Config) app.AckSteps {
 	st := store.Store{Home: cfg.Home}
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	sg := signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration)
-	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	return app.AckSteps{
 		Repo:     checkoutRepo(g),
 		Snapshot: checkoutSnapshot(g),
@@ -168,14 +167,13 @@ func ackSteps(cfg config.Config) app.AckSteps {
 		Mode:     st.Mode,
 		Ack:      st.Ack,
 		Sign:     sg.Sign,
-		Min:      min,
+		Policy:   cfg.For,
 		Now:      time.Now,
 	}
 }
 
 func gateSteps(cfg config.Config) app.GateSteps {
 	st := store.Store{Home: cfg.Home}
-	min, _ := review.ParseSeverity(cfg.GateSeverity)
 	g := gitx.Git{Timeout: cfg.CallTimeout.Duration}
 	sg := signer.FromEnv(os.Getenv, cfg.CallTimeout.Duration)
 	return app.GateSteps{
@@ -189,7 +187,7 @@ func gateSteps(cfg config.Config) app.GateSteps {
 		},
 		Failed:   st.Failed,
 		Now:      time.Now,
-		Min:      min,
+		Policy:   cfg.For,
 		Enabled:  cfg.GateEnabled,
 		Mode:     st.Mode,
 		Verified: sg.Verified,
