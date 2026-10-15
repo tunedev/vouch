@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/tunedev/vouch/internal/core/review"
 )
 
 type Duration struct{ time.Duration }
@@ -26,20 +29,32 @@ func (d *Duration) UnmarshalText(b []byte) error {
 func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
 
 type Config struct {
-	Reviewer      string   `toml:"reviewer"`
-	Model         string   `toml:"model"`
-	Sandbox       string   `toml:"sandbox"`
-	ReviewTimeout Duration `toml:"review_timeout"`
-	CallTimeout   Duration `toml:"call_timeout"`
-	IndexTimeout  Duration `toml:"index_timeout"`
-	Retries       int      `toml:"retries"`
-	MaxSymbols    int      `toml:"max_symbols"`
-	DetectLimit   int      `toml:"detect_limit"`
-	GateSeverity  string   `toml:"gate_severity"`
-	GateEnabled   bool     `toml:"gate_enabled"`
-	GitNexusBin   string   `toml:"gitnexus_bin"`
-	LogLevel      string   `toml:"log_level"`
-	Home          string   `toml:"-"`
+	Reviewer      string                `toml:"reviewer"`
+	Model         string                `toml:"model"`
+	Sandbox       string                `toml:"sandbox"`
+	ReviewTimeout Duration              `toml:"review_timeout"`
+	CallTimeout   Duration              `toml:"call_timeout"`
+	IndexTimeout  Duration              `toml:"index_timeout"`
+	Retries       int                   `toml:"retries"`
+	MaxSymbols    int                   `toml:"max_symbols"`
+	DetectLimit   int                   `toml:"detect_limit"`
+	GateSeverity  string                `toml:"gate_severity"`
+	GateEnabled   bool                  `toml:"gate_enabled"`
+	AckBelow      bool                  `toml:"ack_below"`
+	PostReviews   bool                  `toml:"post_reviews"`
+	PostWait      Duration              `toml:"post_wait"`
+	GitNexusBin   string                `toml:"gitnexus_bin"`
+	LogLevel      string                `toml:"log_level"`
+	Repos         map[string]RepoPolicy `toml:"repos"`
+	Home          string                `toml:"-"`
+}
+
+// RepoPolicy is one [repos."<host>/<owner>/<repo>"] table; a nil field falls back to the global key of the same name.
+type RepoPolicy struct {
+	GateSeverity *string   `toml:"gate_severity"`
+	AckBelow     *bool     `toml:"ack_below"`
+	PostReviews  *bool     `toml:"post_reviews"`
+	PostWait     *Duration `toml:"post_wait"`
 }
 
 func Defaults() Config {
@@ -54,6 +69,8 @@ func Defaults() Config {
 		DetectLimit:   8,
 		GateSeverity:  "blocker",
 		GateEnabled:   true,
+		AckBelow:      true,
+		PostWait:      Duration{3 * time.Minute},
 		GitNexusBin:   "gitnexus",
 		LogLevel:      "info",
 	}
@@ -72,19 +89,32 @@ func Home(getenv func(string) string) (string, error) {
 }
 
 func Load(home string, getenv func(string) string) (Config, error) {
-	c := Defaults()
-	c.Home = home
-	md, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &c)
+	b, err := os.ReadFile(filepath.Join(home, "config.toml"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return c, fmt.Errorf("config.toml: %w", err)
+		return Config{Home: home}, fmt.Errorf("config.toml: %w", err)
 	}
-	if keys := md.Undecoded(); len(keys) > 0 {
-		return c, fmt.Errorf("config.toml: unknown key(s): %s", joinKeys(keys))
+	c, err := parse(home, string(b))
+	if err != nil {
+		return c, err
 	}
 	if err := applyEnv(&c, getenv); err != nil {
 		return c, err
 	}
 	return c, c.Validate()
+}
+
+// parse applies config.toml content over the defaults and rejects unknown keys.
+func parse(home, data string) (Config, error) {
+	c := Defaults()
+	c.Home = home
+	md, err := toml.Decode(data, &c)
+	if err != nil {
+		return c, fmt.Errorf("config.toml: %w", err)
+	}
+	if keys := md.Undecoded(); len(keys) > 0 {
+		return c, fmt.Errorf("config.toml: unknown key(s): %s", joinKeys(keys))
+	}
+	return c, nil
 }
 
 func joinKeys(keys []toml.Key) string {
@@ -144,14 +174,18 @@ func (c Config) Validate() error {
 	if c.Sandbox != "read-only" {
 		errs = append(errs, fmt.Errorf("sandbox must be read-only, got %q", c.Sandbox))
 	}
-	switch c.GateSeverity {
-	case "blocker", "major", "minor", "nit":
-	default:
-		errs = append(errs, fmt.Errorf("gate_severity must be blocker|major|minor|nit, got %q", c.GateSeverity))
+	if err := checkSeverity(c.GateSeverity); err != nil {
+		errs = append(errs, err)
 	}
-	for name, d := range map[string]Duration{"review_timeout": c.ReviewTimeout, "call_timeout": c.CallTimeout, "index_timeout": c.IndexTimeout} {
+	for name, d := range map[string]Duration{"review_timeout": c.ReviewTimeout, "call_timeout": c.CallTimeout,
+		"index_timeout": c.IndexTimeout, "post_wait": c.PostWait} {
 		if d.Duration <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be positive", name))
+		}
+	}
+	for id, r := range c.Repos {
+		if err := r.validate(id); err != nil {
+			errs = append(errs, fmt.Errorf("repos.%q: %w", id, err))
 		}
 	}
 	if c.Retries < 0 || c.MaxSymbols < 1 || c.DetectLimit < 1 {
@@ -162,6 +196,61 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("log_level must be debug|info|warn|error, got %q", c.LogLevel))
 	}
 	return errors.Join(errs...)
+}
+
+func checkSeverity(s string) error {
+	if _, err := review.ParseSeverity(s); err != nil {
+		return fmt.Errorf("gate_severity must be blocker|major|minor|nit, got %q", s)
+	}
+	return nil
+}
+
+func (r RepoPolicy) validate(id string) error {
+	var errs []error
+	if parts := strings.Split(id, "/"); len(parts) != 3 || slices.Contains(parts, "") {
+		errs = append(errs, errors.New("repo id must be host/owner/name"))
+	}
+	if r.GateSeverity != nil {
+		errs = append(errs, checkSeverity(*r.GateSeverity))
+	}
+	if r.PostWait != nil && r.PostWait.Duration <= 0 {
+		errs = append(errs, errors.New("post_wait must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+// For is repo's policy: its table's keys over the global ones.
+func (c Config) For(repo review.RepoID) review.Policy {
+	p := review.Policy{GateSeverity: review.Severity(c.GateSeverity), AckBelow: c.AckBelow,
+		PostReviews: c.PostReviews, PostWait: c.PostWait.Duration}
+	r := c.Repos[repo.String()]
+	if r.GateSeverity != nil {
+		p.GateSeverity = review.Severity(*r.GateSeverity)
+	}
+	if r.AckBelow != nil {
+		p.AckBelow = *r.AckBelow
+	}
+	if r.PostReviews != nil {
+		p.PostReviews = *r.PostReviews
+	}
+	if r.PostWait != nil {
+		p.PostWait = r.PostWait.Duration
+	}
+	return p
+}
+
+// Describe renders repo's policy as TOML lines, each marked with whether the repo's table or the global key set it.
+func (c Config) Describe(repo review.RepoID) string {
+	p, r := c.For(repo), c.Repos[repo.String()]
+	from := func(set bool) string {
+		if set {
+			return "repo"
+		}
+		return "global"
+	}
+	return fmt.Sprintf("gate_severity = %q  # %s\nack_below = %t  # %s\npost_reviews = %t  # %s\npost_wait = %q  # %s\n",
+		p.GateSeverity, from(r.GateSeverity != nil), p.AckBelow, from(r.AckBelow != nil),
+		p.PostReviews, from(r.PostReviews != nil), p.PostWait.String(), from(r.PostWait != nil))
 }
 
 // Level is LogLevel as a slog level; Validate has already rejected anything else.
