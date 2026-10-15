@@ -368,6 +368,21 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 		}
 		return 0
 	}
+	if p.ToolName != "" && p.ToolName != "Bash" {
+		if hook.EditsInside(p, cfg.Home) {
+			deny(ctx, "edit vouch home", homeDenied(cfg.Home))
+		}
+		return 0
+	}
+	if userHome, _ := os.UserHomeDir(); hook.WritesInside(p.ToolInput.Command, p.Cwd, cfg.Home, userHome) {
+		deny(ctx, "write vouch home", homeDenied(cfg.Home))
+		return 0
+	}
+	if m, ok := hook.Find(ms, hook.RepoSet); ok {
+		deny(ctx, string(m.Action), "vouch: only the user can change a repo's gate policy. "+
+			"Ask them to run: vouch repo set <key> <value> (in Claude Code: ! vouch repo set <key> <value>)")
+		return 0
+	}
 	if m, ok := hook.Find(ms, hook.RulesAccept); ok {
 		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
 		os.Stdout.Write(hook.Deny("vouch: only the user can activate review rules. " +
@@ -392,6 +407,16 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 		}
 	}
 	return 0
+}
+
+func deny(ctx context.Context, action, reason string) {
+	slog.InfoContext(ctx, "hook", "action", action, "allow", false)
+	os.Stdout.Write(hook.Deny(reason))
+}
+
+func homeDenied(home string) string {
+	return "vouch: only the user can change files in " + home + ". Ask them to run vouch repo set <key> <value>, " +
+		"or vouch rules edit, in their terminal."
 }
 
 // postCommit starts a background review after Claude commits, unless vouch's git post-commit hook already did.
