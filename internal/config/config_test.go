@@ -123,3 +123,46 @@ func TestRepoTableValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSetAndUnsetRepoKey(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "config.toml")
+	os.WriteFile(path, []byte("# mine\nmodel = \"m1\"\n"), 0o644)
+	for k, v := range map[string]string{"gate_severity": "major", "ack_below": "false", "post_reviews": "true", "post_wait": "90s"} {
+		if err := SetRepoKey(home, widget, k, v); err != nil {
+			t.Fatalf("set %s: %v", k, err)
+		}
+	}
+	c, err := Load(home, env(nil))
+	want := review.Policy{GateSeverity: review.Major, AckBelow: false, PostReviews: true, PostWait: 90 * time.Second}
+	if err != nil || c.For(widget) != want || c.Model != "m1" {
+		t.Fatalf("got %+v model %q err %v", c.For(widget), c.Model, err)
+	}
+	for _, bad := range [][2]string{{"gate_severity", "huge"}, {"ack_below", "maybe"}, {"post_wait", "0s"}, {"colour", "red"}} {
+		before, _ := os.ReadFile(path)
+		if err := SetRepoKey(home, widget, bad[0], bad[1]); err == nil {
+			t.Errorf("set %s=%s must fail", bad[0], bad[1])
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("a refused set must leave the file unchanged")
+		}
+	}
+	for _, k := range []string{"gate_severity", "ack_below", "post_reviews", "post_wait"} {
+		if err := UnsetRepoKey(home, widget, k); err != nil {
+			t.Fatalf("unset %s: %v", k, err)
+		}
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "repos") || !strings.Contains(string(b), `model = "m1"`) {
+		t.Fatalf("unsetting every key must drop the table and keep the rest:\n%s", b)
+	}
+}
+
+func TestSetRepoKeyCreatesConfig(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "fresh")
+	if err := SetRepoKey(home, widget, "gate_severity", "minor"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(home, env(nil)); err != nil || c.For(widget).GateSeverity != review.Minor {
+		t.Fatalf("%+v %v", c.For(widget), err)
+	}
+}

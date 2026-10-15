@@ -1474,3 +1474,30 @@ func TestRepoPolicyLetsFindingsBelowThresholdPass(t *testing.T) {
 		t.Fatalf("major must block: %d %s", code, errOut)
 	}
 }
+
+func TestRepoCommandSetsAndShowsPolicy(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig("model = \"m1\"\n")
+	if _, errOut, code := w.vouch("", "repo", "set", "gate_severity", "major"); code != 0 {
+		t.Fatalf("set: %d %s", code, errOut)
+	}
+	if _, errOut, code := w.vouch("", "repo", "set", "gate_severity", "huge"); code == 0 || !strings.Contains(errOut, "huge") {
+		t.Fatalf("bad value: %d %s", code, errOut)
+	}
+	out, errOut, code := w.vouch("", "repo")
+	if code != 0 || !strings.Contains(out, `gate_severity = "major"  # repo`) || !strings.Contains(out, "ack_below = true  # global") {
+		t.Fatalf("show: %d %s %s", code, out, errOut)
+	}
+	if out, _, _ := w.vouch("", "config"); !strings.Contains(out, "# policy for github.com/acme/widget") || !strings.Contains(out, `model = "m1"`) {
+		t.Fatalf("config must show the effective policy:\n%s", out)
+	}
+	if _, errOut, code := w.vouch("", "repo", "unset", "gate_severity"); code != 0 {
+		t.Fatalf("unset: %d %s", code, errOut)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.home, "config.toml")); strings.Contains(string(b), "repos") {
+		t.Fatalf("table must be gone:\n%s", b)
+	}
+	if _, errOut, code := w.vouchIn(t.TempDir(), "", "repo"); code == 0 {
+		t.Fatalf("outside a repo must fail: %s", errOut)
+	}
+}
