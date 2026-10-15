@@ -16,11 +16,18 @@ func EditsInside(p Payload, dir string) bool {
 }
 
 // WritesInside reports whether command redirects output into dir, or runs a file-changing command with an
-// operand inside it. A leading ~, $HOME or ${HOME} expands to userHome and $VOUCH_HOME to dir.
+// operand inside it. A leading ~, $HOME or ${HOME} expands to userHome and $VOUCH_HOME to dir. A preceding
+// `cd <path>` segment changes the directory later segments resolve against.
 func WritesInside(command, cwd, dir, userHome string) bool {
 	for _, seg := range segments.Split(command, -1) {
 		words := commandWords(strings.Fields(assigns.ReplaceAllString(strings.TrimSpace(seg), "")))
 		if len(words) == 0 {
+			continue
+		}
+		if words[0] == "cd" {
+			if len(words) > 1 {
+				cwd = resolve(cwd, expand(words[1], userHome, dir))
+			}
 			continue
 		}
 		in := func(w string) bool { return inside(resolve(cwd, expand(w, userHome, dir)), dir) }

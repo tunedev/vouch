@@ -124,7 +124,7 @@ Each repo can override the global keys:
 
 The values live in `[repos."<host>/<owner>/<repo>"]` tables in `~/.vouch/config.toml`;
 `vouch repo set` rewrites that file, keeping values but not comments. With `post_reviews`,
-the pre-push hook starts `vouch post --await`, which waits up to `post_wait` (default 3m)
+the git pre-push hook (`vouch install-hook --git`; Claude's hook never posts) starts `vouch post --await`, which waits up to `post_wait` (default 3m)
 for an open PR whose head is the pushed commit, then posts one COMMENT review. Its output
 goes to `~/.vouch/logs/post.log`.
 

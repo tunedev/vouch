@@ -69,3 +69,20 @@ func TestAwaitPostSkipsPostedAndCleanReviews(t *testing.T) {
 		}
 	}
 }
+
+func TestAwaitPostSkipsAReviewAnotherPosterPublished(t *testing.T) {
+	w := &awaitWorld{rv: minorReview(), matchAt: 2}
+	s := w.steps()
+	loads := 0
+	s.Load = func(string) (review.Review, error) {
+		loads++
+		rv := minorReview()
+		if loads > 1 {
+			rv.Meta.PostedURL = "https://x"
+		}
+		return rv, nil
+	}
+	if out, err := AwaitPost(context.Background(), s, "r1"); err != nil || out != "already posted" || len(w.posted) != 0 {
+		t.Fatalf("out %q err %v posted %v", out, err, w.posted)
+	}
+}

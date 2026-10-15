@@ -19,7 +19,7 @@ type AwaitSteps struct {
 }
 
 // AwaitPost polls every Every, for up to the repo's PostWait, for an open PR whose head is review id's head, then
-// posts the review to it. It reports "already posted", "nothing to post", "posted" or "no pr". A failed lookup
+// posts the review to it unless another poster has posted it meanwhile. It reports "already posted", "nothing to post", "posted" or "no pr". A failed lookup
 // is logged and polled again.
 func AwaitPost(ctx context.Context, s AwaitSteps, id string) (string, error) {
 	rv, err := s.Load(id)
@@ -40,6 +40,13 @@ func AwaitPost(ctx context.Context, s AwaitSteps, id string) (string, error) {
 			slog.WarnContext(ctx, "await post lookup", "error", err.Error())
 		}
 		if len(prs) > 0 {
+			latest, err := s.Load(id)
+			if err != nil {
+				return "", err
+			}
+			if latest.Meta.PostedURL != "" {
+				return awaited(ctx, "already posted")
+			}
 			url, err := s.Post(ctx, id, prs[0])
 			if err != nil {
 				return "post failed", err
