@@ -82,8 +82,7 @@ hook, so the pre-push gate starts a detached poster.
 2. `vouch post --await <id>` loads the review and polls every 10s until `PostWait`
    expires. Each poll asks GitHub for open PRs whose head is the reviewed sha
    (`gh api repos/{owner}/{repo}/commits/{sha}/pulls`, filtered to open PRs with
-   `head.sha` equal to the sha). The review's own `Meta.PR` is used when it is set and
-   that PR's head matches.
+   `head.sha` equal to the sha). A failed lookup is logged and polled again.
 3. On a match it posts through the existing `Post` path: one COMMENT review, findings on
    diff lines inline, the rest in the body, the body-only fallback on a 422. It records
    `PostedURL`.
