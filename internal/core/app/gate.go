@@ -30,6 +30,8 @@ type GateSteps struct {
 	Enabled  bool
 	Mode     func(repo review.RepoID) review.Mode
 	Verified func(ctx context.Context, m review.Meta) bool
+	// StartPoster has review id posted to its PR once the push lands; nil never posts.
+	StartPoster func(ctx context.Context, id string) error
 }
 
 // Gate allows a push only when the code at every rev in dir's checkout has an archived review that passes,
@@ -84,7 +86,12 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 		return Decision{Rule: "error", Reason: "vouch: " + err.Error()}
 	}
 	if ok {
-		return judge(rv, s.Policy(repo), acked(ctx, s, repo, rv), s.Mode(repo))
+		p := s.Policy(repo)
+		d := judge(rv, p, acked(ctx, s, repo, rv), s.Mode(repo))
+		if d.Allow {
+			startPoster(ctx, s, p, rv)
+		}
+		return d
 	}
 	if started, ok := s.Running(key); ok {
 		return Decision{Rule: "running", Reason: fmt.Sprintf("vouch: review %s running for %s, retry when done",
@@ -95,6 +102,16 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 	}
 	return Decision{Rule: "no review", Reason: fmt.Sprintf("vouch: no review for %s: run `vouch review --background`, "+
 		"or ask the user to run vouch review; it can take many minutes. Check the findings with the user, then retry", key)}
+}
+
+// startPoster starts posting rv when the repo opts in, there is something to post, and it is not posted yet.
+func startPoster(ctx context.Context, s GateSteps, p review.Policy, rv review.Review) {
+	if s.StartPoster == nil || !p.PostReviews || len(rv.Result.Findings) == 0 || rv.Meta.PostedURL != "" {
+		return
+	}
+	if err := s.StartPoster(ctx, rv.Meta.ID); err != nil {
+		slog.ErrorContext(ctx, "poster start", "review_id", rv.Meta.ID, "error", err.Error())
+	}
 }
 
 // snapshotFailed explains a review key that an opted-in repo cannot compute, usually a missing origin/HEAD.
