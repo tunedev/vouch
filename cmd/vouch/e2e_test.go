@@ -1501,3 +1501,26 @@ func TestRepoCommandSetsAndShowsPolicy(t *testing.T) {
 		t.Fatalf("outside a repo must fail: %s", errOut)
 	}
 }
+
+func TestHookDeniesAgentWritesToVouchHome(t *testing.T) {
+	w := newWorld(t)
+	edit, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(w.home, "config.toml")}, "cwd": w.checkout})
+	for name, in := range map[string]string{
+		"edit":     string(edit),
+		"redirect": hookInput("echo 'gate_enabled = false' >> "+filepath.Join(w.home, "config.toml"), w.checkout),
+		"repo set": hookInput("vouch repo set gate_severity nit", w.checkout),
+	} {
+		if out, _, _ := w.vouch(in, "hook"); !strings.Contains(out, `"permissionDecision":"deny"`) {
+			t.Errorf("%s must be denied: %s", name, out)
+		}
+	}
+	for name, in := range map[string]string{
+		"read":      hookInput("cat "+filepath.Join(w.home, "config.toml"), w.checkout),
+		"repo show": hookInput("vouch repo", w.checkout),
+	} {
+		if out, _, _ := w.vouch(in, "hook"); strings.Contains(out, "deny") {
+			t.Errorf("%s must be allowed: %s", name, out)
+		}
+	}
+}

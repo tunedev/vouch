@@ -15,7 +15,9 @@ type Payload struct {
 	HookEventName string `json:"hook_event_name"`
 	ToolName      string `json:"tool_name"`
 	ToolInput     struct {
-		Command string `json:"command"`
+		Command      string `json:"command"`
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
 	} `json:"tool_input"`
 	Cwd string `json:"cwd"`
 }
@@ -33,6 +35,7 @@ const (
 	Commit      Action = "commit"
 	AckAction   Action = "ack"
 	RulesAccept Action = "rules_accept"
+	RepoSet     Action = "repo_set"
 )
 
 // Match is one action a command performs and the directory it acts on.
@@ -41,7 +44,8 @@ type Match struct {
 	Dir    string
 }
 
-// Classify lists, in order, the pushes, PR creations, commits, vouch acks and vouch rules accepts in command.
+// Classify lists, in order, the pushes, PR creations, commits, vouch acks, vouch rules accepts, and vouch repo sets
+// and unsets in command.
 // A preceding `cd <path>` segment changes the directory for later segments.
 func Classify(command, cwd string) []Match {
 	dir := cwd
@@ -77,6 +81,8 @@ func Classify(command, cwd string) []Match {
 				ms = append(ms, Match{AckAction, dir})
 			case words[1] == "rules" && len(words) > 2 && words[2] == "accept":
 				ms = append(ms, Match{RulesAccept, dir})
+			case words[1] == "repo" && len(words) > 2 && (words[2] == "set" || words[2] == "unset"):
+				ms = append(ms, Match{RepoSet, dir})
 			}
 		}
 	}
@@ -147,6 +153,11 @@ func resolve(base, p string) string {
 	return filepath.Join(base, p)
 }
 
+// PreMatcher is the tools the PreToolUse hook sees: Bash for gating and refusals, the file tools for the vouch home guard.
+const PreMatcher = "Bash|Edit|Write|MultiEdit|NotebookEdit"
+
+var matchers = map[string]string{"PreToolUse": PreMatcher, "PostToolUse": "Bash"}
+
 func Deny(reason string) []byte {
 	b, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
@@ -154,7 +165,8 @@ func Deny(reason string) []byte {
 	return b
 }
 
-// Install adds a Bash hook running command for PreToolUse and for PostToolUse to the settings file, once each.
+// Install adds the vouch hook running command for PreToolUse (PreMatcher) and PostToolUse (Bash), once each, and
+// corrects the matcher of an entry already present.
 func Install(settingsPath, command string) (bool, error) {
 	settings := map[string]any{}
 	b, err := os.ReadFile(settingsPath)
@@ -173,11 +185,15 @@ func Install(settingsPath, command string) (bool, error) {
 	changed := false
 	for _, event := range []string{"PreToolUse", "PostToolUse"} {
 		entries, _ := hooks[event].([]any)
-		if hasCommand(entries, command) {
+		if entry := withCommand(entries, command); entry != nil {
+			if entry["matcher"] != matchers[event] {
+				entry["matcher"] = matchers[event]
+				changed = true
+			}
 			continue
 		}
 		hooks[event] = append(entries, map[string]any{
-			"matcher": "Bash",
+			"matcher": matchers[event],
 			"hooks":   []any{map[string]any{"type": "command", "command": command, "timeout": 15, "statusMessage": "vouch"}},
 		})
 		changed = true
@@ -193,15 +209,17 @@ func Install(settingsPath, command string) (bool, error) {
 	return true, os.WriteFile(settingsPath, append(out, '\n'), 0o644)
 }
 
-func hasCommand(entries []any, command string) bool {
+// withCommand returns the entry among entries that runs command.
+func withCommand(entries []any, command string) map[string]any {
 	for _, entry := range entries {
 		for _, h := range asList(entry, "hooks") {
 			if m, ok := h.(map[string]any); ok && m["command"] == command {
-				return true
+				e, _ := entry.(map[string]any)
+				return e
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 func asList(v any, key string) []any {

@@ -56,6 +56,9 @@ func TestClassify(t *testing.T) {
 		{"git commit -m x", []Match{{Commit, "/w"}}},
 		{"git -C ../o commit --amend --no-edit", []Match{{Commit, "/o"}}},
 		{"git commit-tree abc", nil},
+		{"vouch repo set gate_severity minor", []Match{{RepoSet, "/w"}}},
+		{"env vouch repo unset ack_below", []Match{{RepoSet, "/w"}}},
+		{"vouch repo", nil},
 	}
 	for _, c := range cases {
 		if got := Classify(c.cmd, "/w"); !reflect.DeepEqual(got, c.want) {
@@ -78,6 +81,86 @@ func TestInstallIsIdempotentAndPreservesSettings(t *testing.T) {
 	json.Unmarshal(b, &s)
 	hooks := s["hooks"].(map[string]any)
 	if s["model"] != "x" || hooks["Stop"] == nil || len(hooks["PreToolUse"].([]any)) != 1 || len(hooks["PostToolUse"].([]any)) != 1 {
+		t.Fatalf("settings: %s", b)
+	}
+}
+
+func TestWritesInside(t *testing.T) {
+	home := t.TempDir()
+	vh := filepath.Join(home, ".vouch")
+	os.MkdirAll(vh, 0o755)
+	link := filepath.Join(home, "link")
+	os.Symlink(vh, link)
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"echo x > ~/.vouch/config.toml", true},
+		{"echo x >>$HOME/.vouch/config.toml", true},
+		{"printf x | tee ${HOME}/.vouch/config.toml", true},
+		{"sed -i 's/a/b/' ~/.vouch/config.toml", true},
+		{"rm -rf " + vh + "/repos", true},
+		{"mv /tmp/x " + link + "/config.toml", true},
+		{"cd /tmp && cp x ~/.vouch/", true},
+		{"cat ~/.vouch/config.toml", false},
+		{"sed 's/a/b/' ~/.vouch/config.toml", false},
+		{"grep gate ~/.vouch/config.toml > /tmp/out", false},
+		{"echo x > /tmp/vouch-other", false},
+		{"go test ./... 2>&1", false},
+	} {
+		if got := WritesInside(c.cmd, "/w", vh, home); got != c.want {
+			t.Errorf("%q: got %v want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestEditsInside(t *testing.T) {
+	home := t.TempDir()
+	vh := filepath.Join(home, ".vouch")
+	os.MkdirAll(vh, 0o755)
+	link := filepath.Join(home, "link")
+	os.Symlink(vh, link)
+	edit := func(path string) Payload {
+		var p Payload
+		p.ToolName, p.Cwd, p.ToolInput.FilePath = "Edit", home, path
+		return p
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(vh, "config.toml"):            true,
+		filepath.Join(link, "config.toml"):          true,
+		".vouch/repos/x/rules.md":                   true,
+		filepath.Join(vh, "new-file-not-there-yet"): true,
+		filepath.Join(home, "project", "main.go"):   false,
+		filepath.Join(home, ".vouchy", "x"):         false,
+	} {
+		if got := EditsInside(edit(path), vh); got != want {
+			t.Errorf("%s: got %v want %v", path, got, want)
+		}
+	}
+	var nb Payload
+	nb.ToolName, nb.ToolInput.NotebookPath = "NotebookEdit", filepath.Join(vh, "n.ipynb")
+	if !EditsInside(nb, vh) {
+		t.Error("notebook_path inside the vouch home must count")
+	}
+}
+
+func TestInstallUpgradesBashOnlyMatcher(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "settings.json")
+	os.WriteFile(p, []byte(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/bin/vouch hook"}]}],`+
+		`"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/bin/vouch hook"}]}]}}`), 0o644)
+	for i, want := range []bool{true, false} {
+		if changed, err := Install(p, "/bin/vouch hook"); err != nil || changed != want {
+			t.Fatalf("run %d: changed %v err %v", i, changed, err)
+		}
+	}
+	var s struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+		} `json:"hooks"`
+	}
+	b, _ := os.ReadFile(p)
+	json.Unmarshal(b, &s)
+	if len(s.Hooks["PreToolUse"]) != 1 || s.Hooks["PreToolUse"][0].Matcher != PreMatcher || s.Hooks["PostToolUse"][0].Matcher != "Bash" {
 		t.Fatalf("settings: %s", b)
 	}
 }
