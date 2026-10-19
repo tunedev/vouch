@@ -76,7 +76,7 @@ func preflight(ctx context.Context, cfg config.Config, tools ...string) error {
 
 func reviewer(cfg config.Config) ports.Reviewer {
 	if cfg.Reviewer == "claude" {
-		return claude.Claude{Bin: "claude", Model: cfg.Model, Timeout: cfg.ReviewTimeout.Duration}
+		return claude.Claude{Bin: "claude", Model: cfg.Model, Timeout: cfg.ReviewTimeout.Duration, TokenFile: cfg.ClaudeTokenFile}
 	}
 	return codex.Codex{Bin: "codex", Model: cfg.Model, Sandbox: cfg.Sandbox, Timeout: cfg.ReviewTimeout.Duration}
 }

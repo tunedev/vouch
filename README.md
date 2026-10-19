@@ -32,6 +32,10 @@ Claude commits in a repo the git hooks do not reach.
 
 Requires `git`, `gh` (logged in), `gitnexus`, and `codex` (logged in) or `claude`.
 A tool outside `PATH` is set in `~/.vouch/config.toml` (for example `gitnexus_bin`).
+With `reviewer = "claude"`, `claude_token_file` (or `VOUCH_CLAUDE_TOKEN_FILE`) names a file holding a
+`claude setup-token` token for the reviewer to log in with. Use it where `CLAUDE_CODE_OAUTH_TOKEN` cannot
+reach vouch, such as a vouch run from inside Claude Code's Bash tool, which removes that variable.
+Unset, the reviewer uses vouch's environment and login.
 
 ## Uninstall
 

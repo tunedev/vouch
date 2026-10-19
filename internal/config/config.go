@@ -29,24 +29,25 @@ func (d *Duration) UnmarshalText(b []byte) error {
 func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
 
 type Config struct {
-	Reviewer      string                `toml:"reviewer"`
-	Model         string                `toml:"model"`
-	Sandbox       string                `toml:"sandbox"`
-	ReviewTimeout Duration              `toml:"review_timeout"`
-	CallTimeout   Duration              `toml:"call_timeout"`
-	IndexTimeout  Duration              `toml:"index_timeout"`
-	Retries       int                   `toml:"retries"`
-	MaxSymbols    int                   `toml:"max_symbols"`
-	DetectLimit   int                   `toml:"detect_limit"`
-	GateSeverity  string                `toml:"gate_severity"`
-	GateEnabled   bool                  `toml:"gate_enabled"`
-	AckBelow      bool                  `toml:"ack_below"`
-	PostReviews   bool                  `toml:"post_reviews"`
-	PostWait      Duration              `toml:"post_wait"`
-	GitNexusBin   string                `toml:"gitnexus_bin"`
-	LogLevel      string                `toml:"log_level"`
-	Repos         map[string]RepoPolicy `toml:"repos"`
-	Home          string                `toml:"-"`
+	Reviewer        string                `toml:"reviewer"`
+	Model           string                `toml:"model"`
+	Sandbox         string                `toml:"sandbox"`
+	ReviewTimeout   Duration              `toml:"review_timeout"`
+	CallTimeout     Duration              `toml:"call_timeout"`
+	IndexTimeout    Duration              `toml:"index_timeout"`
+	Retries         int                   `toml:"retries"`
+	MaxSymbols      int                   `toml:"max_symbols"`
+	DetectLimit     int                   `toml:"detect_limit"`
+	GateSeverity    string                `toml:"gate_severity"`
+	GateEnabled     bool                  `toml:"gate_enabled"`
+	AckBelow        bool                  `toml:"ack_below"`
+	PostReviews     bool                  `toml:"post_reviews"`
+	PostWait        Duration              `toml:"post_wait"`
+	GitNexusBin     string                `toml:"gitnexus_bin"`
+	ClaudeTokenFile string                `toml:"claude_token_file"`
+	LogLevel        string                `toml:"log_level"`
+	Repos           map[string]RepoPolicy `toml:"repos"`
+	Home            string                `toml:"-"`
 }
 
 // RepoPolicy is one [repos."<host>/<owner>/<repo>"] table; a nil field falls back to the global key of the same name.
@@ -129,7 +130,7 @@ func applyEnv(c *Config, getenv func(string) string) error {
 	strs := map[string]*string{
 		"VOUCH_REVIEWER": &c.Reviewer, "VOUCH_MODEL": &c.Model, "VOUCH_SANDBOX": &c.Sandbox,
 		"VOUCH_GATE_SEVERITY": &c.GateSeverity, "VOUCH_GITNEXUS_BIN": &c.GitNexusBin,
-		"VOUCH_LOG_LEVEL": &c.LogLevel,
+		"VOUCH_LOG_LEVEL": &c.LogLevel, "VOUCH_CLAUDE_TOKEN_FILE": &c.ClaudeTokenFile,
 	}
 	for k, p := range strs {
 		if v := getenv(k); v != "" {
