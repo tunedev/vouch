@@ -1,0 +1,2 @@
+checks = ["make fmt-check", "go vet ./...", "go test -race ./..."]
+verify = ["go test -race ./..."]
