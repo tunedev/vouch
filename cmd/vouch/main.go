@@ -25,6 +25,7 @@ import (
 	"github.com/tunedev/vouch/internal/core/app"
 	"github.com/tunedev/vouch/internal/core/review"
 	"github.com/tunedev/vouch/internal/logx"
+	runner "github.com/tunedev/vouch/internal/run"
 )
 
 const usage = `usage: vouch <command>
@@ -90,6 +91,7 @@ func run(args []string) int {
 		return 1
 	}
 	defer logs.Close()
+	runner.KillOnSignal()
 	ctx := logx.With(context.Background(), "cmd", args[0], "pid", os.Getpid(), "version", version())
 	switch args[0] {
 	case "config":

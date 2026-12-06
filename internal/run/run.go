@@ -10,15 +10,19 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
 var ErrTimeout = errors.New("timed out")
 
 // Cmd runs name in dir, with Env, and returns stdout. Errors carry the command line and stderr.
-// After the timeout it waits at most 5s more for children still holding the output pipes.
+// The command runs in its own process group, and the deadline or a cancelled ctx kills the whole group.
+// After that it waits at most 5s more for the output pipes to close.
 // Every run is logged: DEBUG on success, WARN with stderr and stdout excerpts on failure. A failure's
 // error also carries the stdout excerpt, since some tools print their reason there.
 func Cmd(ctx context.Context, timeout time.Duration, dir string, stdin io.Reader, name string, args ...string) ([]byte, error) {
@@ -31,12 +35,22 @@ func CmdEnv(ctx context.Context, timeout time.Duration, dir string, extra []stri
 	defer cancel()
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir, c.Env = dir, append(Env(), extra...)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.WaitDelay = 5 * time.Second
 	c.Stdin = stdin
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
+	var stdout bytes.Buffer
+	c.Stdout = &stdout
 	start := time.Now()
-	out, err := c.Output()
+	err := c.Start()
+	if err == nil {
+		groups.Store(c.Process.Pid, struct{}{})
+		err = c.Wait()
+		groups.Delete(c.Process.Pid)
+	}
+	out := stdout.Bytes()
 	exit := -1
 	if c.ProcessState != nil {
 		exit = c.ProcessState.ExitCode()
@@ -56,6 +70,25 @@ func CmdEnv(ctx context.Context, timeout time.Duration, dir string, extra []stri
 	}
 	slog.DebugContext(ctx, "exec", attrs...)
 	return out, nil
+}
+
+// groups holds the process group of every command still running.
+var groups sync.Map
+
+// KillOnSignal makes SIGINT, SIGTERM and SIGHUP kill every running command's process group, then this
+// process: commands run in their own groups, so a terminal's Ctrl-C no longer reaches them directly.
+func KillOnSignal() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		sig := <-ch
+		groups.Range(func(pgid, _ any) bool {
+			syscall.Kill(-pgid.(int), syscall.SIGKILL)
+			return true
+		})
+		signal.Reset()
+		syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+	}()
 }
 
 // repoLocal is what `git rev-parse --local-env-vars` prints: the variables that pin git to one repository.

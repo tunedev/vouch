@@ -1439,7 +1439,7 @@ func TestIndexSizeLoggedAfterAnalyzeAndFacts(t *testing.T) {
 	}
 }
 
-func TestIndexIsAlwaysAFullRebuild(t *testing.T) {
+func TestIndexIsAFullRebuildWithoutSearchIndexes(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()
 	if _, errOut, code := w.vouch("", "review"); code != 0 {
@@ -1449,8 +1449,8 @@ func TestIndexIsAlwaysAFullRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(calls), "analyze --force --name acme__widget --index-only") {
-		t.Fatalf("analyze must force a full rebuild:\n%s", calls)
+	if !strings.Contains(string(calls), "analyze --force --skip-fts --name acme__widget --index-only") {
+		t.Fatalf("analyze must force a full rebuild and skip FTS:\n%s", calls)
 	}
 }
 

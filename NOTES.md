@@ -320,3 +320,32 @@ jq -c 'select(.cmd=="review" and .detached==true) | {msg, step, duration_ms}' ~/
 git commit --amend -m "probe reworded" && vouch review   # expect: archived review, no reviewer call
 git reset --hard HEAD~1
 ```
+
+## Defect: a GitNexus FTS hang blocked pushes for 40-70 minutes (2026-12-06)
+
+Symptom: `vouch gate` refused blueprints pushes for 40-70 minutes at a time. From Dec 3 to Dec 6
+the log holds 7 index steps that hit the 30 min `index_timeout`, and every one is followed by 1-4
+more that fail after exactly 10 min with "Another gitnexus analyze ... is already refreshing this
+index".
+
+Two causes, each proven on a scratch copy of the blueprints mirror at 77cdc0c:
+
+- The FTS build in GitNexus 1.6.12 / LadybugDB is unreliable on this repo. With FTS: 2 of 8 runs
+  passed, 4 died silently or with `free(): invalid size`, and 2 spun at ~190% CPU after the graph
+  load until killed. With `--skip-fts`: 18 of 18 passed in about 8s. Even the passing FTS runs record
+  `capabilities.fts.status = build-failed`, and `detect-changes` and `impact` give identical output
+  either way, so the reviewer never had FTS to lose.
+- The timeout orphaned the analyzer. GitNexus respawns analyze as a child with a bigger heap and
+  forwards only SIGINT/SIGTERM to it. `exec.CommandContext` cancels with SIGKILL to the parent pid
+  alone, so the child was reparented to `systemd --user` and kept the kernel socket lock. Each later
+  analyze waited 10 min for that lock and then failed.
+
+Fix: `analyze --skip-fts`. `run.Cmd` starts every tool in its own process group and kills the
+group at the deadline. `run.KillOnSignal` kills the live groups on SIGINT/SIGTERM/SIGHUP, because
+a terminal's Ctrl-C no longer reaches them directly.
+
+Surprises: a negative control looked like a pass because `syscall.Kill(getpid, sig)` is async, so
+the handler went on to kill the groups before the signal landed. `ptrace_scope=1` blocks gdb on a
+process the shell did not start, so phase evidence came from open files and CPU instead of stacks.
+
+Still not understood: what LadybugDB is doing while it spins in the FTS build.

@@ -49,9 +49,11 @@ func Rank(syms []Symbol) (code, docs []Symbol) {
 	return code, docs
 }
 
-// Analyze rebuilds the mirror's index in full: GitNexus's incremental update accumulates stale edges until it fails.
+// Analyze rebuilds the mirror's index in full, since GitNexus's incremental update accumulates stale
+// edges until it fails. It skips the full-text search indexes: detect-changes and impact never read
+// them, and LadybugDB's FTS build hangs or crashes on some repos.
 func (g GitNexus) Analyze(ctx context.Context, mirror, alias string) error {
-	_, err := run.Cmd(ctx, g.IndexTimeout, mirror, nil, g.Bin, "analyze", "--force", "--name", alias, "--index-only")
+	_, err := run.Cmd(ctx, g.IndexTimeout, mirror, nil, g.Bin, "analyze", "--force", "--skip-fts", "--name", alias, "--index-only")
 	return err
 }
 
