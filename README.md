@@ -8,7 +8,7 @@ pushed has a review that passes.
 ## Install
 
 ```
-make install          # builds ~/.local/bin/vouch
+make install          # ~/.local/bin/vouch, plus root-owned /usr/local/bin/vouch (sudo)
 vouch install-hook    # Claude Code hooks: gate pushes, review commits
 ```
 
@@ -140,17 +140,16 @@ under `~/.vouch`. Like the `vouch ack` refusal, this is a guardrail: rerun
 
 By default an ack is `ack.json` beside the review, and Claude's hook refusing `vouch ack`
 is a guardrail. A repo can opt in to signed acks, where an ack is a signature only you
-can make. Setup runs as root, so it only runs from a root-owned vouch; `make install-root`
-builds and installs that copy.
+can make. Setup runs as root, so it only runs from the root-owned `/usr/local/bin/vouch`
+that `make install` writes.
 
 ```
-make install install-root   # your copy, plus a root-owned copy at /usr/local/bin/vouch
 sudo /usr/local/bin/vouch setup-signer   # once per machine: vouchack user, key, sudoers rule
 vouch secure              # in the repo: switch it to signed acks
 ```
 
-Rerun `sudo /usr/local/bin/vouch setup-signer` after upgrading vouch: it refreshes the
-signer's copy of the binary.
+Once the signer is set up, `make install` reruns `setup-signer` to refresh the signer's
+copy of the binary.
 
 In a signed repo `vouch ack` shows the findings, then asks for your sudo password and
 signs with a key only the `vouchack` user can read. Acks are refused while findings at

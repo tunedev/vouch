@@ -67,7 +67,7 @@ func Setup(ctx context.Context, person, self string, rotate bool, now time.Time)
 	return line, writeMode(filepath.Join(DefaultDir, "allowed_signers"), []byte(line), 0o644)
 }
 
-const installHint = "build from a clean checkout, then `sudo install -o root -g root -m 0755 bin/vouch /usr/local/bin/vouch` and run `sudo /usr/local/bin/vouch setup-signer`"
+const installHint = "run `make install` from a clean vouch checkout, then `sudo /usr/local/bin/vouch setup-signer`"
 
 var personShape = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
 

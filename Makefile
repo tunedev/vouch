@@ -1,15 +1,16 @@
 BIN := $(HOME)/.local/bin/vouch
+ROOT_BIN := /usr/local/bin/vouch
+SIGNER_KEY := /var/lib/vouch/signing_key.pub
 
-.PHONY: build test install install-root install-hook
+.PHONY: build test install install-hook
 build:
 	go build -o bin/vouch ./cmd/vouch
 test:
 	go test ./...
-install:
-	go build -o $(BIN) ./cmd/vouch
-	@echo installed $(BIN)
-install-root:
-	go build -o bin/vouch ./cmd/vouch
-	sudo install -o root -g root -m 0755 bin/vouch /usr/local/bin/vouch
+install: build
+	install -m 0755 bin/vouch $(BIN)
+	sudo install -o root -g root -m 0755 bin/vouch $(ROOT_BIN)
+	if [ -f $(SIGNER_KEY) ]; then sudo $(ROOT_BIN) setup-signer; fi
+	@echo installed $(BIN) and $(ROOT_BIN)
 install-hook: install
 	$(BIN) install-hook
