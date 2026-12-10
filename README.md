@@ -116,6 +116,11 @@ Any other findings need `vouch ack` (`! vouch ack` inside Claude Code) after you
 read them; Claude's hook refuses to run `vouch ack` itself, a guardrail for a cooperative agent rather than a security boundary. An ack belongs to the
 review, so it survives an amend that leaves the code unchanged.
 
+A point that needs no code change but is worth watching is an observation, not a finding.
+Observations never block and never need an ack. They show in the review, are posted with
+it in repos with `post_reviews`, and are appended to the repo's `observations.md`. A later
+review of the same branch does not repeat them.
+
 ### Per-repo policy
 
 Each repo can override the global keys:
@@ -181,6 +186,7 @@ the old key stop verifying; ack open work again.
 ~/.vouch/repos/<host>/<owner>/<repo>/rules.md.draft  a drafted change awaiting vouch rules accept
 ~/.vouch/repos/<host>/<owner>/<repo>/rules.raw.txt   reviewer output that failed the rules schema
 ~/.vouch/repos/<host>/<owner>/<repo>/reviews/<id>/   review.md, review.json, prompt.md, meta.json
+~/.vouch/repos/<host>/<owner>/<repo>/observations.md  running list of every review's observations
 ~/.vouch/logs/vouch.jsonl                            structured logs, one JSON object per line
 ~/.vouch/running/<key>.lock                          flock held while a background review runs; holds pid and start
 ~/.vouch/running/<host>__<owner>__<repo>.repo.lock   flock held while any review of the repo runs
