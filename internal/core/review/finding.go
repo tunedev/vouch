@@ -39,9 +39,18 @@ type Finding struct {
 	Evidence string   `json:"evidence"`
 }
 
+// Observation is a point worth watching that needs no code change; it never gates.
+type Observation struct {
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	Body     string `json:"body"`
+	Evidence string `json:"evidence"`
+}
+
 type Result struct {
-	Verdict  string    `json:"verdict"`
-	Findings []Finding `json:"findings"`
+	Verdict      string        `json:"verdict"`
+	Findings     []Finding     `json:"findings"`
+	Observations []Observation `json:"observations"`
 }
 
 // ParseResult decodes reviewer output and rejects anything outside the schema.
@@ -76,6 +85,14 @@ func ParseResult(raw []byte) (Result, error) {
 		}
 		if f.Line < 1 {
 			errs = append(errs, fmt.Errorf("finding %d: line must be >= 1", i))
+		}
+	}
+	for i, o := range r.Observations {
+		if o.Path == "" {
+			errs = append(errs, fmt.Errorf("observation %d: path is empty", i))
+		}
+		if o.Line < 1 {
+			errs = append(errs, fmt.Errorf("observation %d: line must be >= 1", i))
 		}
 	}
 	return r, errors.Join(errs...)

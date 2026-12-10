@@ -6,9 +6,10 @@ import (
 )
 
 func TestParseResultValidates(t *testing.T) {
-	ok := `{"verdict":"ship","findings":[{"path":"a.go","line":3,"severity":"major","body":"b","evidence":"e"}]}`
+	ok := `{"verdict":"ship","findings":[{"path":"a.go","line":3,"severity":"major","body":"b","evidence":"e"}],` +
+		`"observations":[{"path":"b.go","line":2,"body":"watch the retry","evidence":"e"}]}`
 	r, err := ParseResult([]byte(ok))
-	if err != nil || len(r.Findings) != 1 {
+	if err != nil || len(r.Findings) != 1 || len(r.Observations) != 1 || r.Observations[0].Body != "watch the retry" {
 		t.Fatalf("got %v %v", r, err)
 	}
 	emptyOk := `{"verdict":"ship","findings":[]}`
@@ -17,12 +18,14 @@ func TestParseResultValidates(t *testing.T) {
 		t.Fatalf("empty findings should be valid: got %v %v", r, err)
 	}
 	bad := map[string]string{
-		"severity": `{"verdict":"x","findings":[{"path":"a.go","line":3,"severity":"huge","body":"b","evidence":"e"}]}`,
-		"line":     `{"verdict":"x","findings":[{"path":"a.go","line":0,"severity":"nit","body":"b","evidence":"e"}]}`,
-		"path":     `{"verdict":"x","findings":[{"path":"","line":1,"severity":"nit","body":"b","evidence":"e"}]}`,
-		"verdict":  `{"verdict":"","findings":[]}`,
-		"findings": `{"verdict":"x"}`,
-		"json":     `not json`,
+		"severity":            `{"verdict":"x","findings":[{"path":"a.go","line":3,"severity":"huge","body":"b","evidence":"e"}]}`,
+		"line":                `{"verdict":"x","findings":[{"path":"a.go","line":0,"severity":"nit","body":"b","evidence":"e"}]}`,
+		"path":                `{"verdict":"x","findings":[{"path":"","line":1,"severity":"nit","body":"b","evidence":"e"}]}`,
+		"verdict":             `{"verdict":"","findings":[]}`,
+		"findings":            `{"verdict":"x"}`,
+		"json":                `not json`,
+		"observation 0: line": `{"verdict":"x","findings":[],"observations":[{"path":"a.go","line":0,"body":"b","evidence":"e"}]}`,
+		"observation 0: path": `{"verdict":"x","findings":[],"observations":[{"path":"","line":1,"body":"b","evidence":"e"}]}`,
 	}
 	for want, raw := range bad {
 		if _, err := ParseResult([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {

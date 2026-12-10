@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "findings"],
+  "required": ["verdict", "findings", "observations"],
   "properties": {
     "verdict": { "type": "string" },
     "findings": {
@@ -14,6 +14,20 @@
           "path": { "type": "string" },
           "line": { "type": "integer" },
           "severity": { "type": "string", "enum": ["blocker", "major", "minor", "nit"] },
+          "body": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "line", "body", "evidence"],
+        "properties": {
+          "path": { "type": "string" },
+          "line": { "type": "integer" },
           "body": { "type": "string" },
           "evidence": { "type": "string" }
         }

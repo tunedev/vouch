@@ -24,5 +24,11 @@ func Render(m Meta, r Result) string {
 	if len(r.Findings) == 0 {
 		b.WriteString("\nNo findings.\n")
 	}
+	if len(r.Observations) > 0 {
+		b.WriteString("\n### Observations\n")
+		for _, o := range r.Observations {
+			fmt.Fprintf(&b, "\n- `%s:%d`: %s\n  *Evidence:* %s\n", o.Path, o.Line, o.Body, o.Evidence)
+		}
+	}
 	return b.String()
 }
