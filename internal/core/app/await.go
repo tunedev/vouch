@@ -30,7 +30,7 @@ func AwaitPost(ctx context.Context, s AwaitSteps, id string) (string, error) {
 	switch {
 	case rv.Meta.PostedURL != "":
 		return awaited(ctx, "already posted")
-	case len(rv.Result.Findings) == 0:
+	case !rv.Result.Postable():
 		return awaited(ctx, "nothing to post")
 	}
 	wait := s.Policy(rv.Meta.Repo).PostWait

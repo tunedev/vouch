@@ -58,7 +58,7 @@ func publish(ctx context.Context, p ports.Publisher, rv review.Review, lines map
 	return url, err
 }
 
-// BuildPublication anchors each finding to its line when the line is in the diff; the rest go in the body.
+// BuildPublication anchors each finding and observation to its line when the line is in the diff; the rest go in the body.
 func BuildPublication(rv review.Review, inDiff map[string]map[int]bool, pr int) ports.Publication {
 	var body strings.Builder
 	fmt.Fprintf(&body, "**vouch review** (%s %s): %s\n", rv.Meta.Reviewer, rv.Meta.Model, rv.Result.Verdict)
@@ -76,6 +76,21 @@ func BuildPublication(rv review.Review, inDiff map[string]map[int]bool, pr int) 
 		body.WriteString("\n#### Findings outside the diff\n")
 		for _, f := range outside {
 			fmt.Fprintf(&body, "\n- **%s** `%s:%d`: %s\n  *Evidence:* %s\n", f.Severity, f.Path, f.Line, f.Body, f.Evidence)
+		}
+	}
+	var outsideObs []review.Observation
+	for _, o := range rv.Result.Observations {
+		if inDiff[o.Path][o.Line] {
+			p.Comments = append(p.Comments, ports.InlineComment{Path: o.Path, Line: o.Line,
+				Body: fmt.Sprintf("**observation**: %s\n\n*Evidence:* %s", o.Body, o.Evidence)})
+			continue
+		}
+		outsideObs = append(outsideObs, o)
+	}
+	if len(outsideObs) > 0 {
+		body.WriteString("\n#### Observations outside the diff\n")
+		for _, o := range outsideObs {
+			fmt.Fprintf(&body, "\n- `%s:%d`: %s\n  *Evidence:* %s\n", o.Path, o.Line, o.Body, o.Evidence)
 		}
 	}
 	p.Body = body.String()

@@ -106,7 +106,7 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 
 // startPoster starts posting rv when the repo opts in, there is something to post, and it is not posted yet.
 func startPoster(ctx context.Context, s GateSteps, p review.Policy, rv review.Review) {
-	if s.StartPoster == nil || !p.PostReviews || len(rv.Result.Findings) == 0 || rv.Meta.PostedURL != "" {
+	if s.StartPoster == nil || !p.PostReviews || !rv.Result.Postable() || rv.Meta.PostedURL != "" {
 		return
 	}
 	if err := s.StartPoster(ctx, rv.Meta.ID); err != nil {

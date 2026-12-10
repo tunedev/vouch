@@ -121,24 +121,36 @@ func TestGateBelowThresholdPassesWithoutAck(t *testing.T) {
 	}
 }
 
+func TestGateObservationsNeverNeedAnAck(t *testing.T) {
+	rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Observations: []review.Observation{
+		{Path: "a.go", Line: 3, Body: "watch the retry"}}}}
+	if d := Gate(context.Background(), gateWith(rv, true), "", head); !d.Allow || d.Rule != "clean" {
+		t.Fatalf("observations must not gate: %+v", d)
+	}
+}
+
 func TestGateStartsPosterOnlyWhenWorthIt(t *testing.T) {
 	minor := []review.Finding{{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}}
+	obs := []review.Observation{{Path: "a.go", Line: 3, Body: "watch"}}
 	for _, c := range []struct {
-		name     string
-		post     bool
-		findings []review.Finding
-		posted   string
-		nilStep  bool
-		want     []string
+		name         string
+		post         bool
+		findings     []review.Finding
+		observations []review.Observation
+		posted       string
+		nilStep      bool
+		want         []string
 	}{
-		{"opted in", true, minor, "", false, []string{"r1"}},
-		{"not opted in", false, minor, "", false, nil},
-		{"clean", true, nil, "", false, nil},
-		{"already posted", true, minor, "https://x", false, nil},
-		{"no poster step", true, minor, "", true, nil},
+		{"opted in", true, minor, nil, "", false, []string{"r1"}},
+		{"observations only", true, nil, obs, "", false, []string{"r1"}},
+		{"not opted in", false, minor, nil, "", false, nil},
+		{"clean", true, nil, nil, "", false, nil},
+		{"already posted", true, minor, nil, "https://x", false, nil},
+		{"no poster step", true, minor, nil, "", true, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rv := review.Review{Meta: review.Meta{ID: "r1", PostedURL: c.posted}, Result: review.Result{Findings: c.findings}}
+			rv := review.Review{Meta: review.Meta{ID: "r1", PostedURL: c.posted},
+				Result: review.Result{Findings: c.findings, Observations: c.observations}}
 			s := gateWith(rv, true)
 			s.Policy = func(review.RepoID) review.Policy {
 				return review.Policy{GateSeverity: review.Major, AckBelow: false, PostReviews: c.post}

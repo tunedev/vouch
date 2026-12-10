@@ -107,3 +107,6 @@ func (r Result) AtOrAbove(min Severity) []Finding {
 	}
 	return out
 }
+
+// Postable reports whether r has anything to post: a finding or an observation.
+func (r Result) Postable() bool { return len(r.Findings)+len(r.Observations) > 0 }

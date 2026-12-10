@@ -86,3 +86,12 @@ func TestAwaitPostSkipsAReviewAnotherPosterPublished(t *testing.T) {
 		t.Fatalf("out %q err %v posted %v", out, err, w.posted)
 	}
 }
+
+func TestAwaitPostPostsAReviewWithOnlyObservations(t *testing.T) {
+	rv := review.Review{Meta: review.Meta{ID: "r1", HeadSHA: "abc"},
+		Result: review.Result{Observations: []review.Observation{{Path: "a.go", Line: 1, Body: "watch"}}}}
+	w := &awaitWorld{rv: rv, matchAt: 3}
+	if out, err := AwaitPost(context.Background(), w.steps(), "r1"); err != nil || out != "posted" {
+		t.Fatalf("out %q err %v", out, err)
+	}
+}
