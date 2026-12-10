@@ -49,7 +49,7 @@ func Post(ctx context.Context, s PostSteps, id string, prOverride int) (string, 
 	return url, s.SetPostedURL(id, url)
 }
 
-// publish anchors findings inline; when the forge rejects the inline comments it posts every finding in the body instead.
+// publish anchors findings and observations inline; when the forge rejects the inline comments it posts them all in the body instead.
 func publish(ctx context.Context, p ports.Publisher, rv review.Review, lines map[string]map[int]bool, pr int) (string, error) {
 	url, err := p.Publish(ctx, BuildPublication(rv, lines, pr))
 	if errors.Is(err, ports.ErrCommentsRejected) {
