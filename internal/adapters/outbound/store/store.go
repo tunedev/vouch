@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -30,6 +31,11 @@ func (s Store) RulesPath(r review.RepoID) string  { return filepath.Join(s.RepoD
 func (s Store) MirrorDir(r review.RepoID) string  { return filepath.Join(s.RepoDir(r), "mirror") }
 func (s Store) reviewsDir(r review.RepoID) string { return filepath.Join(s.RepoDir(r), "reviews") }
 
+// ObservationsPath is the repo's running list of reviewer observations.
+func (s Store) ObservationsPath(r review.RepoID) string {
+	return filepath.Join(s.RepoDir(r), "observations.md")
+}
+
 func (s Store) Rules(r review.RepoID) (string, error) {
 	b, err := os.ReadFile(s.RulesPath(r))
 	if errors.Is(err, os.ErrNotExist) {
@@ -44,12 +50,33 @@ func (s Store) Save(rv review.Review) (string, error) {
 		return "", err
 	}
 	result, _ := json.MarshalIndent(rv.Result, "", "  ")
-	return dir, writeAll(dir, map[string][]byte{
+	if err := writeAll(dir, map[string][]byte{
 		"review.json": result,
 		"review.md":   []byte(rv.Markdown),
 		"prompt.md":   []byte(rv.Prompt),
 		"meta.json":   mustJSON(rv.Meta),
-	})
+	}); err != nil {
+		return dir, err
+	}
+	return dir, s.appendObservations(rv)
+}
+
+// appendObservations adds rv's observations, if any, to the repo's running list.
+func (s Store) appendObservations(rv review.Review) error {
+	if len(rv.Result.Observations) == 0 {
+		return nil
+	}
+	f, err := os.OpenFile(s.ObservationsPath(rv.Meta.Repo), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n## %s %s %.8s\n", rv.Meta.ID, rv.Meta.Slug, rv.Meta.HeadSHA)
+	for _, o := range rv.Result.Observations {
+		fmt.Fprintf(&b, "\n- `%s:%d`: %s\n  *Evidence:* %s\n", o.Path, o.Line, o.Body, o.Evidence)
+	}
+	_, err = f.WriteString(b.String())
+	return errors.Join(err, f.Close())
 }
 
 func (s Store) SaveInvalid(m review.Meta, prompt string, raw []byte) (string, error) {

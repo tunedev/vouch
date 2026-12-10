@@ -170,3 +170,52 @@ func TestDraftLifecycle(t *testing.T) {
 		t.Fatalf("WriteRulesRaw: %q %v", b, err)
 	}
 }
+
+func withObservations(r review.Review, bodies ...string) review.Review {
+	for _, b := range bodies {
+		r.Result.Observations = append(r.Result.Observations, review.Observation{Path: "a.go", Line: 2, Body: b, Evidence: "e"})
+	}
+	return r
+}
+
+func TestSaveAppendsObservationsToTheRunningList(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	for _, r := range []review.Review{
+		withObservations(rv("r1", "pr7", "aaaaaaaa1", t0), "watch the retry"),
+		withObservations(rv("r2", "pr7", "bbbbbbbb2", t0.Add(time.Hour)), "tables left in the shared db"),
+		rv("r3", "pr7", "ccccccccc3", t0.Add(2*time.Hour)),
+	} {
+		if _, err := s.Save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(s.ObservationsPath(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{"watch the retry", "tables left in the shared db", "a.go:2", "pr7"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "r1") > strings.Index(got, "r2") || strings.Contains(got, "r3") {
+		t.Errorf("want r1 then r2 and no r3:\n%s", got)
+	}
+}
+
+func TestLoadReadsReviewWithoutObservations(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	dir, err := s.Save(rv("r1", "pr7", "aaa", time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "review.json"), []byte(`{"verdict":"ok","findings":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load("r1")
+	if err != nil || got.Result.Observations != nil {
+		t.Fatalf("got %+v %v", got.Result, err)
+	}
+}
