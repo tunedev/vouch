@@ -61,9 +61,13 @@ Residual:
   terminal is also code the person's user can replace. The signer limits the damage: it signs only a
   statement that passes `Validate` and is fresh, and every ack is published on its PR, where the person can
   see it.
-- **Enrollment passes through the page server.** An agent watching during the enrollment window could
-  enroll a key of its own in place of the device's. Enrollment needs the person's sudo password, lasts at
-  most 10 minutes, and accepts exactly one credential (see Enrollment).
+- **Enrollment passes through the page server.** An agent running as the person during the enrollment
+  window can read the token, enroll a key of its own and drop the device's response; the terminal then
+  reports success. Platform passkeys offer no attestation, so the signer cannot tell the two apart. This is
+  accepted, like the person's browser session in the signed-ack spec, and narrowed: enrollment is rare,
+  needs the person's sudo password at the laptop, lasts at most 10 minutes, accepts one credential, refuses
+  to start while an agent runs, and every enrollment and every passkey ack is announced on Discord and
+  published on its PR (see Enrollment).
 
 ## Design
 
@@ -85,12 +89,13 @@ write them. `pending/` is 0700.
 `sudo /usr/local/bin/vouch passkey add --label <name>`, run at the laptop (root, through the root-owned
 binary, like `setup-signer`):
 
-1. Requires the signer to be set up. On first use it writes `rp.json` from `tailscale status --json`
+1. Requires the signer to be set up, and refuses while any process of the person's user is Claude Code
+   (`claude`), `foundry work` or `vouch review`, naming them: stop them and rerun. On first use it writes `rp.json` from `tailscale status --json`
    (`Self.DNSName`, trailing dot removed) and prints it; `--rp-id` overrides.
 2. Creates 32 random bytes as the token, writes `pending/<sha256(token)>` with an expiry 10 minutes out,
    and prints `https://<rp_id>/enroll#<token>` and the same URL as a terminal QR code.
 3. Waits until the enrollment completes or expires. On completion it prints the credential's id, label and
-   AAGUID and exits 0. If a second credential arrives for the same token it is refused, the first is
+   AAGUID, posts `passkey <label> added to vouch` to the Discord webhook if there is one, and exits 0. If a second credential arrives for the same token it is refused, the first is
    removed too, and the command exits 1 saying the enrollment was raced.
 
 The device opens the URL. The page runs `navigator.credentials.create` with challenge = the token, the
@@ -124,7 +129,8 @@ enrolled separately: Apple and Google passkeys do not sync with each other.
 5. Saves the credential's updated sign count. A count that goes backwards is refused unless both counts are
    0, since synced passkeys report 0.
 6. Signs and writes the ack exactly as `sign` does, and also writes `acks/<review_id>.passkey.json` with the
-   credential id, its label and the time.
+   credential id, its label and the time. The ack published on the PR names the passkey's label, and
+   `ack-server` posts `<repo> review <id> acked with passkey <label>` to Discord.
 
 Replay is harmless: an assertion re-signs only the identical statement, and only within the 10-minute
 window.
