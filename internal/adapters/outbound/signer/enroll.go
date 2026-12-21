@@ -41,13 +41,13 @@ type enrollInput struct {
 	Response json.RawMessage `json:"response"`
 }
 
-// vouchUser is the single WebAuthn user every passkey belongs to.
-type vouchUser struct{}
+// vouchUser is the single WebAuthn user every passkey belongs to, holding the credentials it may log in with.
+type vouchUser struct{ creds []webauthn.Credential }
 
-func (vouchUser) WebAuthnID() []byte                         { return []byte("vouch") }
-func (vouchUser) WebAuthnName() string                       { return "vouch" }
-func (vouchUser) WebAuthnDisplayName() string                { return "vouch" }
-func (vouchUser) WebAuthnCredentials() []webauthn.Credential { return nil }
+func (vouchUser) WebAuthnID() []byte                           { return []byte("vouch") }
+func (vouchUser) WebAuthnName() string                         { return "vouch" }
+func (vouchUser) WebAuthnDisplayName() string                  { return "vouch" }
+func (u vouchUser) WebAuthnCredentials() []webauthn.Credential { return u.creds }
 
 func pendingPath(dir, token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -155,11 +155,7 @@ func readPending(path string, now time.Time) (pending, error) {
 // verifyCreation checks the creation response against rp.json, with the token as the challenge and user
 // verification required.
 func verifyCreation(dir string, input enrollInput) (*webauthn.Credential, error) {
-	rp, err := ReadRP(dir)
-	if err != nil {
-		return nil, err
-	}
-	wa, err := webauthn.New(&webauthn.Config{RPID: rp.ID, RPDisplayName: "vouch", RPOrigins: []string{rp.Origin}})
+	wa, err := relyingParty(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +170,15 @@ func verifyCreation(dir string, input enrollInput) (*webauthn.Credential, error)
 		return nil, fmt.Errorf("passkey response: %w", err)
 	}
 	return cred, nil
+}
+
+// relyingParty is the WebAuthn relying party rp.json describes.
+func relyingParty(dir string) (*webauthn.WebAuthn, error) {
+	rp, err := ReadRP(dir)
+	if err != nil {
+		return nil, err
+	}
+	return webauthn.New(&webauthn.Config{RPID: rp.ID, RPDisplayName: "vouch", RPOrigins: []string{rp.Origin}})
 }
 
 // storeNew writes pk, refusing to replace an existing credential file.

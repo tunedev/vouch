@@ -28,6 +28,12 @@ func SignStatement(ctx context.Context, dir string, in io.Reader, timeout time.D
 		return nil, err
 	}
 	body, _ := json.Marshal(st)
+	return signAndWrite(ctx, dir, body, st, timeout)
+}
+
+// signAndWrite writes body, the encoded st, to dir/acks/<review id>.json and signs it with dir's key. It
+// returns the armored signature.
+func signAndWrite(ctx context.Context, dir string, body []byte, st review.AckStatement, timeout time.Duration) ([]byte, error) {
 	base := filepath.Join(dir, "acks", st.ReviewID)
 	if err := os.Remove(base + ".json.sig"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err

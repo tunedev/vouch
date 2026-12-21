@@ -29,12 +29,16 @@ func registry(t *testing.T) string {
 
 // attestWith returns a passkey-enroll body: auth's attestation for rp with challenge = token.
 func attestWith(t *testing.T, rp virtualwebauthn.RelyingParty, auth virtualwebauthn.Authenticator, token string) []byte {
+	return attestCred(t, rp, auth, virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2), token)
+}
+
+// attestCred is attestWith for a given virtual credential.
+func attestCred(t *testing.T, rp virtualwebauthn.RelyingParty, auth virtualwebauthn.Authenticator, cred virtualwebauthn.Credential, token string) []byte {
 	t.Helper()
 	challenge, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
 	resp := virtualwebauthn.CreateAttestationResponse(rp, auth, cred, virtualwebauthn.AttestationOptions{
 		Challenge: challenge, RelyingPartyID: rp.ID, RelyingPartyName: rp.Name, UserID: "vouch", UserName: "vouch",
 	})
