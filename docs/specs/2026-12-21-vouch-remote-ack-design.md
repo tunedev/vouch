@@ -101,8 +101,10 @@ binary, like `setup-signer`):
 3. Waits until the person presses Enter, after the device says the passkey was saved, or until the token
    expires. A new credential is written inactive, and `sign-passkey` refuses inactive credentials, so
    nothing can ack during the window. On Enter, if exactly one credential arrived for the token, it prints
-   the credential's id, label and AAGUID, activates it, posts `passkey <label> added to vouch` to the
-   signer's webhook, and exits 0. If none arrived it exits 1. Ending any other way (the token expires,
+   the credential's id, label and AAGUID, posts `passkey <label> added to vouch` to the signer's
+   webhook with a 10-second timeout, and only when that post succeeds activates the credential and exits
+   0. A failed post leaves it inactive and exits 1, saying to rerun once Discord is reachable, so no
+   passkey becomes able to ack unannounced. If none arrived it exits 1. Ending any other way (the token expires,
    Ctrl-C, a crash) leaves the credential inactive; the next `passkey add` removes inactive credentials
    older than 10 minutes before it starts. If more than one arrived, the
    enrollment was raced: it removes every credential for the token and exits 1 saying so. No ack exists
@@ -125,7 +127,7 @@ file the person's user can write), posts a test message, and writes the URL to
 `/var/lib/vouch/discord_webhook` (`vouchack`, 0600) only after the person confirms the message arrived in
 their own channel. Root and the signer post only to this copy.
 
-`vouch passkey list` reads the registry directly (labels, ids, `added_at`, and the acks each credential
+`vouch passkey list` reads the registry directly (labels, ids, `added_at`, whether each is active, and the acks each credential
 made, from `acks/*.passkey.json`). `sudo /usr/local/bin/vouch passkey remove <id>` deletes a credential and
 prints the acks it made. Removing a credential does not revoke those acks: the gate and the remote check
 are unchanged, so an ack made before the removal still counts. Ack that work again if it is in doubt. The iPad and the Android phone are
