@@ -93,9 +93,8 @@ binary, like `setup-signer`):
 
 1. Requires the signer to be set up, and refuses while any process of the person's user is Claude Code
    (`claude`), `foundry work` or `vouch review`, naming them: stop them and rerun. This catches an agent
-   left running by mistake; a renamed or detached process passes it. It copies the person's
-   `~/.vouch/discord_webhook`, if there is one, to `/var/lib/vouch/discord_webhook` (`vouchack`, 0600), so
-   the signer can announce acks. On first use it writes `rp.json` from `tailscale status --json`
+   left running by mistake; a renamed or detached process passes it. With no
+   `/var/lib/vouch/discord_webhook` it refuses, pointing at `sudo /usr/local/bin/vouch passkey webhook`. On first use it writes `rp.json` from `tailscale status --json`
    (`Self.DNSName`, trailing dot removed) and prints it; `--rp-id` overrides.
 2. Creates 32 random bytes as the token, writes `pending/<sha256(token)>` with an expiry 10 minutes out,
    and prints `https://<rp_id>/enroll#<token>` and the same URL as a terminal QR code.
@@ -119,6 +118,11 @@ response. `vouch ack-server` passes it with the token to
 - writes `<credential-id>.json` with the label from the pending file and `active: false`, and moves the
   pending file to `.used`.
 
+`sudo /usr/local/bin/vouch passkey webhook` asks for the Discord webhook URL at the terminal (never from a
+file the person's user can write), posts a test message, and writes the URL to
+`/var/lib/vouch/discord_webhook` (`vouchack`, 0600) only after the person confirms the message arrived in
+their own channel. Root and the signer post only to this copy.
+
 `vouch passkey list` reads the registry directly (labels, ids, `added_at`, and the acks each credential
 made, from `acks/*.passkey.json`). `sudo /usr/local/bin/vouch passkey remove <id>` deletes a credential and
 prints the acks it made. Removing a credential does not revoke those acks: the gate and the remote check
@@ -136,7 +140,8 @@ enrolled separately: Apple and Google passkeys do not sync with each other.
 2. Requires `signed_at` within the last 10 minutes and at most 1 minute in the future.
 3. Sets the challenge to SHA-256 over the re-encoded statement bytes.
 4. Verifies with go-webauthn's `ValidateLogin`: a `SessionData` with that challenge, `rp_id` from
-   `rp.json`, `UserVerification: required`, and every enrolled credential allowed. The origin must equal
+   `rp.json`, `UserVerification: required`, and every active credential allowed; a credential with `active: false` is
+   refused. The origin must equal
    `rp.json`'s `origin`, and the UP and UV flags must be set.
 5. Saves the credential's updated sign count. A count that goes backwards is refused unless both counts are
    0, since synced passkeys report 0.
@@ -163,7 +168,8 @@ signer.
 ### `vouch ack-server`
 
 A user-level process (`vouch ack-server`, with a systemd user unit installed by
-`vouch install-ack-server`) listening on `ack_listen` (default `127.0.0.1:8475`). The person runs
+`vouch install-ack-server`) listening on `ack_listen`, a global `config.toml` key (default `127.0.0.1:8475`), checked at startup as a
+loopback `host:port`. The person runs
 `tailscale serve --bg 8475` once to publish it on the laptop's tailnet name over HTTPS.
 
 - `GET /`: reviews waiting for an ack, newest first. A review waits when its repo is `signed`, it is the
@@ -208,12 +214,16 @@ no webhook file, nothing is posted. A failed post is logged and never changes th
    certificates for the tailnet.
 2. `tailscale serve --bg 8475` and `vouch install-ack-server`.
 3. `sudo /usr/local/bin/vouch setup-signer` to add the sudoers line.
-4. `sudo /usr/local/bin/vouch passkey add --label ipad`, open the link on the iPad; the same with
+4. `sudo /usr/local/bin/vouch passkey webhook`, then write the same URL to `~/.vouch/discord_webhook` for
+   the gate's "needs your ack" messages.
+5. `sudo /usr/local/bin/vouch passkey add --label ipad`, open the link on the iPad; the same with
    `--label android`.
-5. `vouch secure` in each repo that should require signed acks.
-6. Write the Discord webhook URL to `~/.vouch/discord_webhook`.
+6. `vouch secure` in each repo that should require signed acks.
 
-The README gets these steps.
+The README gets these steps, and lists `vouch ack-server`, `vouch install-ack-server`,
+`vouch passkey webhook/add/list/remove`, `ack_listen`, and the new paths (`/var/lib/vouch/passkeys/`,
+`/var/lib/vouch/discord_webhook`, `~/.vouch/discord_webhook`, `~/.vouch/notified/`). `vouch doctor` reports
+enrolled passkeys with no signer webhook.
 
 ## Not built
 
