@@ -1759,13 +1759,7 @@ func TestRemoteAckIsRefusedForAStandardRepo(t *testing.T) {
 
 func TestInstallAckServerWritesAndStartsTheUserUnit(t *testing.T) {
 	w := newWorld(t)
-	fake := t.TempDir()
 	calls := filepath.Join(w.logs, "systemctl.calls")
-	script := "#!/bin/sh\necho \"$@\" >> " + calls + "\n"
-	if err := os.WriteFile(filepath.Join(fake, "systemctl"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w.env = append(w.env, "PATH="+fake+":"+os.Getenv("PATH"))
 	if out, errOut, code := w.vouch("", "install-ack-server"); code != 0 || !strings.Contains(out, "tailscale serve --bg 8475") {
 		t.Fatalf("%d %s %s", code, out, errOut)
 	}

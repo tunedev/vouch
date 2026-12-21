@@ -354,12 +354,7 @@ func TestPasskeyAddLeavesItInactiveWhenTheAnnouncementFails(t *testing.T) {
 func TestPasskeyAddOnTailscaleStripsTheTrailingDot(t *testing.T) {
 	w := newWorld(t)
 	dir, _ := w.passkeySigner(http.StatusNoContent)
-	fake := t.TempDir()
-	script := "#!/bin/sh\necho '{\"Self\":{\"DNSName\":\"pc.tail.ts.net.\"}}'\n"
-	if err := os.WriteFile(filepath.Join(fake, "tailscale"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w.env = append(w.env, "PATH="+fake+":"+os.Getenv("PATH"))
+	w.env = append(w.env, "FAKE_TAILSCALE_DNS=pc.tail.ts.net.")
 	w.terminal("")
 	w.vouch("", "passkey", "add", "--label", "ipad")
 	var rp struct {

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake systemctl: appends its args to $FAKE_LOGS/systemctl.calls.
+echo "$@" >> "$FAKE_LOGS/systemctl.calls"
