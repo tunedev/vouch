@@ -209,6 +209,20 @@ func TestReviewCacheHitSkipsReviewer(t *testing.T) {
 	}
 }
 
+func TestReviewAfterARulesChangeReReviews(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	w.vouch("", "review")
+	rules := filepath.Join(w.home, "repos", "github.com", "acme", "widget", "rules.md")
+	if err := os.WriteFile(rules, []byte("RULE: every function is short.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := w.vouch("", "review")
+	if code != 0 || w.count("codex.calls") != 2 {
+		t.Fatalf("a review written under other rules must not be reused: code %d calls %d %s", code, w.count("codex.calls"), errOut)
+	}
+}
+
 func TestReReviewIncludesPrevious(t *testing.T) {
 	w := newWorld(t)
 	w.writeRules()

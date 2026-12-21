@@ -2,7 +2,9 @@ package review
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,4 +42,10 @@ func ParseRulesDraft(raw []byte) (RulesDraft, error) {
 		return d, errors.New("rules draft is empty")
 	}
 	return d, nil
+}
+
+// RulesHash identifies the rules.md a review was written under.
+func RulesHash(rules string) string {
+	sum := sha256.Sum256([]byte(rules))
+	return hex.EncodeToString(sum[:])
 }

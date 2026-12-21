@@ -84,6 +84,7 @@ func RunReview(ctx context.Context, s ReviewSteps, cwd, arg string, refresh bool
 		return review.Review{}, false, err
 	}
 	meta := newMeta(t, snap, id, s.Reviewer.Name(), out, started, s.Now())
+	meta.RulesHash = review.RulesHash(rules)
 	var result review.Result
 	if err := step(ctx, "parse", func() (err error) { result, err = review.ParseResult(out.Raw); return }); err != nil {
 		dir, saveErr := s.SaveInvalid(meta, prompt, out.Raw)

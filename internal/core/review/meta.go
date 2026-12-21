@@ -15,6 +15,7 @@ type Meta struct {
 	Key             string    `json:"key"`
 	HeadTree        string    `json:"head_tree"`
 	BaseTree        string    `json:"base_tree"`
+	RulesHash       string    `json:"rules_hash,omitempty"`
 	Reviewer        string    `json:"reviewer"`
 	ReviewerVersion string    `json:"reviewer_version"`
 	Model           string    `json:"model"`
