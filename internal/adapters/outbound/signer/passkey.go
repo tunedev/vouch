@@ -175,7 +175,8 @@ func RemovePasskey(dir, id string) error {
 	return os.Remove(path)
 }
 
-// RemoveStaleInactive deletes inactive passkeys added more than EnrollWindow before now.
+// RemoveStaleInactive deletes inactive passkeys added more than EnrollWindow before now, and pending
+// enrollments and their .used records last written more than EnrollWindow before now.
 func RemoveStaleInactive(dir string, now time.Time) error {
 	unlock, err := lockRegistry(dir)
 	if err != nil {
@@ -195,6 +196,26 @@ func RemoveStaleInactive(dir string, now time.Time) error {
 			return err
 		}
 		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return removeStaleEnrollments(dir, now)
+}
+
+func removeStaleEnrollments(dir string, now time.Time) error {
+	entries, err := os.ReadDir(pendingDir(dir))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		fi, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() || now.Sub(fi.ModTime()) <= EnrollWindow {
+			continue
+		}
+		if err := os.Remove(filepath.Join(pendingDir(dir), e.Name())); err != nil {
 			return err
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,6 +196,37 @@ func TestRemoveStaleInactiveKeepsActiveAndFresh(t *testing.T) {
 	}
 	if _, ok := left[fresh.ID()]; !ok {
 		t.Fatalf("fresh passkey %s removed", fresh.ID())
+	}
+}
+
+func TestRemoveStaleInactiveSweepsOldEnrollments(t *testing.T) {
+	dir := registry(t)
+	unused, err := NewEnrollment(dir, "ipad", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usedToken := newToken(t, dir)
+	if _, err := Enroll(dir, bytes.NewReader(attest(t, testRP, usedToken)), now); err != nil {
+		t.Fatal(err)
+	}
+	fresh := newToken(t, dir)
+	old := []string{pendingPath(dir, unused), pendingPath(dir, usedToken) + ".used"}
+	for _, path := range old {
+		if err := os.Chtimes(path, now.Add(-11*time.Minute), now.Add(-11*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Chtimes(pendingPath(dir, fresh), now, now)
+	if err := RemoveStaleInactive(dir, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range old {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s kept (%v)", filepath.Base(path), err)
+		}
+	}
+	if _, err := os.Stat(pendingPath(dir, fresh)); err != nil {
+		t.Errorf("fresh enrollment removed: %v", err)
 	}
 }
 
