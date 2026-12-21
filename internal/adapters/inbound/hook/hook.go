@@ -36,6 +36,7 @@ const (
 	AckAction   Action = "ack"
 	RulesAccept Action = "rules_accept"
 	RepoSet     Action = "repo_set"
+	Passkey     Action = "passkey"
 )
 
 // Match is one action a command performs and the directory it acts on.
@@ -44,8 +45,8 @@ type Match struct {
 	Dir    string
 }
 
-// Classify lists, in order, the pushes, PR creations, commits, vouch acks, vouch rules accepts, and vouch repo sets
-// and unsets in command.
+// Classify lists, in order, the pushes, PR creations, commits, vouch acks, vouch rules accepts, vouch repo sets
+// and unsets, and vouch passkey adds, removes and webhook changes in command.
 // A preceding `cd <path>` segment changes the directory for later segments.
 func Classify(command, cwd string) []Match {
 	dir := cwd
@@ -83,6 +84,8 @@ func Classify(command, cwd string) []Match {
 				ms = append(ms, Match{RulesAccept, dir})
 			case words[1] == "repo" && len(words) > 2 && (words[2] == "set" || words[2] == "unset"):
 				ms = append(ms, Match{RepoSet, dir})
+			case words[1] == "passkey" && len(words) > 2 && slices.Contains([]string{"add", "remove", "webhook"}, words[2]):
+				ms = append(ms, Match{Passkey, dir})
 			}
 		}
 	}

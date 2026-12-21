@@ -59,6 +59,10 @@ func TestClassify(t *testing.T) {
 		{"vouch repo set gate_severity minor", []Match{{RepoSet, "/w"}}},
 		{"env vouch repo unset ack_below", []Match{{RepoSet, "/w"}}},
 		{"vouch repo", nil},
+		{"sudo /usr/local/bin/vouch passkey add --label ipad", []Match{{Passkey, "/w"}}},
+		{"sudo vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"vouch passkey webhook", []Match{{Passkey, "/w"}}},
+		{"vouch passkey list", nil},
 	}
 	for _, c := range cases {
 		if got := Classify(c.cmd, "/w"); !reflect.DeepEqual(got, c.want) {

@@ -422,6 +422,11 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 			"Ask them to run: vouch repo set <key> <value> (in Claude Code: ! vouch repo set <key> <value>)")
 		return 0
 	}
+	if m, ok := hook.Find(ms, hook.Passkey); ok {
+		deny(ctx, string(m.Action), "vouch: only the user can change passkeys or the signer's webhook. "+
+			"Ask them to run it in their terminal: sudo /usr/local/bin/vouch passkey add|remove|webhook")
+		return 0
+	}
 	if m, ok := hook.Find(ms, hook.RulesAccept); ok {
 		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
 		os.Stdout.Write(hook.Deny("vouch: only the user can activate review rules. " +

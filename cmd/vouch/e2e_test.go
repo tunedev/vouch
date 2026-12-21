@@ -1349,6 +1349,19 @@ func TestHookDeniesRulesAccept(t *testing.T) {
 	}
 }
 
+func TestHookDeniesPasskeyChanges(t *testing.T) {
+	w := newWorld(t)
+	for _, cmd := range []string{"sudo /usr/local/bin/vouch passkey add --label ipad", "sudo vouch passkey remove abc", "vouch passkey webhook"} {
+		out, _, code := w.vouch(hookInput(cmd, w.checkout), "hook")
+		if code != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "only the user can change passkeys") {
+			t.Fatalf("%s: %d %s", cmd, code, out)
+		}
+	}
+	if out, _, _ := w.vouch(hookInput("vouch passkey list", w.checkout), "hook"); out != "" {
+		t.Fatalf("list must be allowed: %s", out)
+	}
+}
+
 // vouchDevNull runs vouch with stdin on /dev/null, as an agent's shell does.
 func (w *world) vouchDevNull(args ...string) (string, string, int) {
 	w.t.Helper()
