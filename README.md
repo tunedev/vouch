@@ -59,8 +59,8 @@ vouch rules accept    # when init ran without a terminal: review the draft, then
 Nothing gates until you activate the draft. The rules live at
 `~/.vouch/repos/<host>/<owner>/<repo>/rules.md`; `vouch rules edit` opens them.
 A repo without `rules.md` is never gated and never reviewed in the background.
-Reviews are keyed by code, not rules, so after activating rules run
-`vouch review --refresh` to review HEAD under them.
+A saved review is reused only while `rules.md` is unchanged: after a rules change the
+next `vouch review` or commit reviews HEAD again under the new rules.
 
 To change a rule, say what you want and review the proposed diff:
 
@@ -102,7 +102,8 @@ One review per repo runs at a time; a second waits for the first.
 
 By `<head tree>-<merge-base tree>`, not by commit hash. An amend, squash or message
 edit that leaves the code alone reuses the review; a rebase onto a newer default branch
-does not.
+does not. A review also records the hash of the `rules.md` it ran under, and `vouch review`
+reuses it only while that hash matches. The gate judges the newest review for the key.
 The merge-base is taken against the checkout's `origin/<default>`. When an opted-in repo
 cannot compute it (no `origin/HEAD` and a default branch other than `main`), the gate
 refuses and suggests `git remote set-head origin --auto`.
