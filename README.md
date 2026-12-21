@@ -178,6 +178,42 @@ sudo /usr/local/bin/vouch setup-signer --rotate
 Every old public key is kept as `/var/lib/vouch/signing_key.pub.<YYYYMMDDTHHMMSS>`. Acks signed with
 the old key stop verifying; ack open work again.
 
+## Remote acks with a passkey
+
+In a signed repo you can ack from a phone or tablet. `vouch ack-server` serves a page over
+Tailscale; the device signs the ack statement with a passkey, and the signer verifies the
+passkey and signs. Needs Tailscale (HTTPS certificates on) on the laptop and each device.
+
+```
+tailscale serve --bg 8475                           # publish ack_listen on the tailnet
+vouch install-ack-server                            # systemd user service
+sudo /usr/local/bin/vouch setup-signer              # adds the passkey sudoers line and directories
+sudo /usr/local/bin/vouch passkey webhook           # Discord webhook for the signer's announcements
+sudo /usr/local/bin/vouch passkey add --label ipad  # open the printed link on the device
+vouch secure                                        # in each repo that should require signed acks
+```
+
+Put the same webhook URL in `~/.vouch/discord_webhook` (mode 600) so a refused signed push
+posts `https://<tailnet-name>/review/<id>` once per review. Rerun
+`sudo /usr/local/bin/vouch setup-signer` after upgrading: it adds the new sudoers line and
+directories. The webhook is tested before it is saved, and `passkey add` activates a passkey
+only after Discord announces it.
+
+```
+vouch passkey list              enrolled passkeys and the acks each made
+sudo vouch passkey add --label <name> [--rp-id <host>]   enroll a device (refuses while Claude runs as you)
+sudo vouch passkey remove <id>  delete a passkey; its acks still count
+sudo vouch passkey webhook      set the signer's Discord webhook
+vouch ack-server                serve the ack page on ack_listen
+vouch install-ack-server        run it as a systemd user service
+```
+
+`ack_listen` (global `config.toml`, default `127.0.0.1:8475`) must be a loopback `host:port`.
+
+Accepted risk: code running as you during the 10-minute enrollment window can read the link
+and enroll its own key, and the terminal still reports success. Enrollment needs your sudo
+password at the laptop and is announced on Discord by root, so it is visible, not prevented.
+
 ## Where things live
 
 ```
@@ -190,6 +226,11 @@ the old key stop verifying; ack open work again.
 ~/.vouch/logs/vouch.jsonl                            structured logs, one JSON object per line
 ~/.vouch/running/<key>.lock                          flock held while a background review runs; holds pid and start
 ~/.vouch/running/<host>__<owner>__<repo>.repo.lock   flock held while any review of the repo runs
+~/.vouch/discord_webhook                             webhook for "needs your ack" links (mode 600)
+~/.vouch/notified/<id>                               marker: that review's link was sent
+/var/lib/vouch/passkeys/                             enrolled passkeys; pending/ holds enrollment tokens
+/var/lib/vouch/discord_webhook                       the signer's webhook (root-set)
+/var/lib/vouch/rp.json                               rp_id and origin for passkeys
 ~/.vouch/failed/<key>                                a failed background review; holds its log path
 ~/.vouch/logs/<key>.log                              raw output of a background review
 ```

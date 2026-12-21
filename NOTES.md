@@ -349,3 +349,32 @@ the handler went on to kill the groups before the signal landed. `ptrace_scope=1
 process the shell did not start, so phase evidence came from open files and CPU instead of stacks.
 
 Still not understood: what LadybugDB is doing while it spins in the FTS build.
+
+## Increment: remote acks with a passkey (2026-12-21)
+
+### Pattern
+
+- The signer, not the ack server, decides. The phone signs the exact statement bytes with a passkey (challenge = SHA-256 of the statement); `vouch-sign sign-passkey` runs as `vouchack`, checks the assertion against the enrolled active passkeys, then signs the statement with the existing key. `vouch ack-server` is a user-level page and holds no authority.
+- Enrollment is a short-lived token: root's `passkey add` writes `pending/<sha256(token)>`, the device registers a credential against it, and the credential stays inactive until root's terminal activates it after Discord announces it. Discord posts come from root or the signer, never from code running as the person.
+- The gate posts the review link once per review (`notified/<id>` written after a successful post); a failed post never changes the gate's answer.
+- One core, two inbound surfaces: `app.Ack` takes an optional posted statement, so the terminal and the page share the same checks.
+
+### What surprised me
+
+- `webauthn.Credential` has its own `UnmarshalJSON`; embedded in `Passkey` it was promoted and silently dropped `label`, `added_at` and `active`. `Passkey` needs its own decoder.
+- Root commands had to drop to `vouchack` before touching the signer dir, and read the webhook and confirmations from `/dev/tty`. Under sudo a pipe on stdin is not the person.
+- Serving on a tailnet name made DNS rebinding a real question: the server refuses any Host that is not loopback or the `rp_id`.
+- `http.ServeMux` unescapes `%2F` in wildcards, so `/review/..%2F..%2Fx` reached the handler as a path. The review id is checked as an id before any lookup.
+- Two simultaneous acks cannot both pass: the sign-count rule refuses a count that does not rise, so the earlier assertion must win the lock. The registry flock prevents a lost update, not that refusal; a real device sends assertions one at a time.
+- `CreateCredential` without `BeginRegistration` fails with "Invalid attestation format" until `CredParams` is set; the page must request the same algorithm list.
+
+### What I would do differently
+
+- Write the test for concurrent acks from the rule (the higher count signs, the lower may be refused) instead of "both succeed".
+- Decide the root-command terminal handling up front instead of finding it in review.
+
+### What I still do not understand
+
+- How platform passkeys behave across devices that sync them: whether an iCloud or Google synced credential keeps a monotonic counter (many report 0), which makes the sign-count check inert for them.
+- Whether `tailscale serve` keeps the same HTTPS name across a tailnet rename, which would invalidate every enrolled `rp_id`.
+- Manual acceptance on a real iPad and Android phone has not been done; every test uses a software authenticator.
