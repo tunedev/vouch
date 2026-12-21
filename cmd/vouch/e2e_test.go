@@ -1841,4 +1841,13 @@ func TestGatePostFailureKeepsTheRefusal(t *testing.T) {
 	if len(d.messages()) != 1 {
 		t.Fatal("must have tried once")
 	}
+	d.setStatus(http.StatusNoContent)
+	for range 2 {
+		if _, errOut, code := w.vouch("", "gate"); code != 2 {
+			t.Fatalf("%d %s", code, errOut)
+		}
+	}
+	if got := d.messages(); len(got) != 2 || got[1] != got[0] {
+		t.Fatalf("after a failed post the gate must post once more and then stay quiet: %q", got)
+	}
 }
