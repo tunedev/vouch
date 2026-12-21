@@ -94,12 +94,32 @@ func rootOwned(path string) error {
 	return nil
 }
 
-// writeMode writes data and pins the mode regardless of umask.
+// writeMode replaces path atomically with data at mode, regardless of umask: it writes and syncs a
+// temporary file in the same directory, then renames it over path.
 func writeMode(path string, data []byte, mode os.FileMode) error {
-	if err := os.WriteFile(path, data, mode); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, mode)
+	defer os.Remove(tmp.Name())
+	if err := writeSynced(tmp, data, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func writeSynced(f *os.File, data []byte, mode os.FileMode) error {
+	defer f.Close()
+	if err := f.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func ensureUser(ctx context.Context) error {

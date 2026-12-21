@@ -61,3 +61,27 @@ func TestPersonShape(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteModeReplacesTheFileWhole(t *testing.T) {
+	dir := t.TempDir()
+	path, link := filepath.Join(dir, "f.json"), filepath.Join(dir, "reader-view")
+	if err := writeMode(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMode(path, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(link); string(b) != "old" {
+		t.Fatalf("the old file was rewritten in place: %q", b)
+	}
+	fi, err := os.Stat(path)
+	if b, _ := os.ReadFile(path); err != nil || string(b) != "new" || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("new file %q, %v, %v", b, fi, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("temp files left: %v", entries)
+	}
+}

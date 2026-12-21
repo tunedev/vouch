@@ -93,9 +93,9 @@ func ReadRP(dir string) (RP, error) {
 	return rp, nil
 }
 
-// passkeyPath is the file for credential id, refusing an id that is not base64url.
+// passkeyPath is the file for credential id, refusing an id that is not canonical raw base64url.
 func passkeyPath(dir, id string) (string, error) {
-	if _, err := base64.RawURLEncoding.DecodeString(id); err != nil || id == "" {
+	if _, err := base64.RawURLEncoding.Strict().DecodeString(id); err != nil || id == "" {
 		return "", fmt.Errorf("invalid credential id %q", id)
 	}
 	return filepath.Join(passkeysDir(dir), id+".json"), nil

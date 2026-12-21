@@ -192,3 +192,15 @@ func TestRemoveStaleInactiveKeepsActiveAndFresh(t *testing.T) {
 		t.Fatalf("fresh passkey %s removed", fresh.ID())
 	}
 }
+
+func TestRemovePasskeyRefusesNonCanonicalIDs(t *testing.T) {
+	dir := registry(t)
+	for _, id := range []string{"rp", "", "a", "AB"} {
+		if err := RemovePasskey(dir, id); err == nil || !strings.Contains(err.Error(), "invalid credential id") {
+			t.Fatalf("RemovePasskey(%q) = %v, want invalid credential id", id, err)
+		}
+	}
+	if _, err := ReadRP(dir); err != nil {
+		t.Fatalf("rp.json gone: %v", err)
+	}
+}
