@@ -75,15 +75,6 @@ func PushedRefs(r io.Reader) []Pushed {
 	return out
 }
 
-// PushedRevs returns the local shas of PushedRefs.
-func PushedRevs(r io.Reader) []string {
-	var revs []string
-	for _, p := range PushedRefs(r) {
-		revs = append(revs, p.SHA)
-	}
-	return revs
-}
-
 // Install writes the hooks into dir, removes the skipped ones, and points the global core.hooksPath at it.
 // It refuses when core.hooksPath is already set to another directory, and reports whether the config changed.
 func Install(ctx context.Context, timeout time.Duration, dir, vouch string) (bool, error) {
