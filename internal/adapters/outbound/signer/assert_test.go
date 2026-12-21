@@ -229,3 +229,36 @@ func TestPostSignerUsesTheSignerWebhook(t *testing.T) {
 		t.Fatalf("posted %q", c)
 	}
 }
+
+func TestPasskeyAckWithoutItsRecordLeavesNoAck(t *testing.T) {
+	d := ipad(t)
+	os.MkdirAll(filepath.Join(d.dir, "acks", meta().ID+".passkey.json", "x"), 0o755)
+	if _, _, err := d.ack(t, statement(meta(), signedAt), 1, now); err == nil {
+		t.Fatal("an ack whose record could not be written succeeded")
+	}
+	for _, ext := range []string{".json", ".json.sig"} {
+		if _, err := os.Stat(filepath.Join(d.dir, "acks", meta().ID+ext)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("acks/%s%s exists without its passkey record (%v)", meta().ID, ext, err)
+		}
+	}
+}
+
+func TestPasskeyAckThatFailsToSignLeavesNoRecord(t *testing.T) {
+	d := ipad(t)
+	os.Remove(filepath.Join(d.dir, "signing_key"))
+	if _, _, err := d.ack(t, statement(meta(), signedAt), 1, now); err == nil {
+		t.Fatal("signed without a key")
+	}
+	noAck(t, d.dir, meta().ID)
+}
+
+func TestPasswordAckDropsThePasskeyRecord(t *testing.T) {
+	d := ipad(t)
+	if _, _, err := d.ack(t, statement(meta(), signedAt), 1, now); err != nil {
+		t.Fatal(err)
+	}
+	signDirect(t, d.dir, meta())
+	if acks, err := PasskeyAcks(d.dir, d.id); err != nil || len(acks) != 0 {
+		t.Fatalf("a password ack is still attributed to the passkey: %v %v", acks, err)
+	}
+}

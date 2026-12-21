@@ -16,7 +16,8 @@ import (
 )
 
 // SignStatement validates the statement read from in, signs it with dir's key, and writes it and its
-// signature to dir/acks. It returns the armored signature.
+// signature to dir/acks, removing any passkey record of an earlier ack of the review. It returns the
+// armored signature.
 func SignStatement(ctx context.Context, dir string, in io.Reader, timeout time.Duration) ([]byte, error) {
 	var st review.AckStatement
 	dec := json.NewDecoder(io.LimitReader(in, 64<<10))
@@ -25,6 +26,9 @@ func SignStatement(ctx context.Context, dir string, in io.Reader, timeout time.D
 		return nil, fmt.Errorf("statement: %w", err)
 	}
 	if err := st.Validate(); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(passkeyRecordPath(dir, st.ReviewID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	body, _ := json.Marshal(st)

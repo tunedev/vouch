@@ -63,9 +63,10 @@ func PasskeyAcks(dir, id string) ([]PasskeyAck, error) {
 }
 
 // SignWithPasskey verifies the sign-passkey body read from in, an active passkey's assertion over the
-// SHA-256 of the re-encoded statement, saves the credential's sign count, and signs and writes the statement
-// as SignStatement does, with acks/<review id>.passkey.json naming the passkey. It returns the armored
-// signature and the passkey's label. The registry stays locked until the ack is written.
+// SHA-256 of the re-encoded statement, and saves the credential's sign count. It then writes
+// acks/<review id>.passkey.json naming the passkey and signs and writes the statement, removing the record
+// if signing fails. It returns the armored signature and the passkey's label. The registry stays locked
+// until the ack is written.
 func SignWithPasskey(ctx context.Context, dir string, in io.Reader, now time.Time, timeout time.Duration) (sig []byte, label string, err error) {
 	var input passkeyInput
 	dec := json.NewDecoder(io.LimitReader(in, 64<<10))
@@ -93,11 +94,20 @@ func SignWithPasskey(ctx context.Context, dir string, in io.Reader, now time.Tim
 	if err := writePasskey(dir, pk); err != nil {
 		return nil, "", err
 	}
-	if sig, err = signAndWrite(ctx, dir, body, st, timeout); err != nil {
+	recPath := passkeyRecordPath(dir, st.ReviewID)
+	rec, _ := json.Marshal(PasskeyAck{Credential: pk.ID(), Label: pk.Label, At: now})
+	if err := writeMode(recPath, rec, 0o644); err != nil {
 		return nil, "", err
 	}
-	rec, _ := json.Marshal(PasskeyAck{Credential: pk.ID(), Label: pk.Label, At: now})
-	return sig, pk.Label, writeMode(filepath.Join(dir, "acks", st.ReviewID+".passkey.json"), rec, 0o644)
+	if sig, err = signAndWrite(ctx, dir, body, st, timeout); err != nil {
+		os.Remove(recPath)
+		return nil, "", err
+	}
+	return sig, pk.Label, nil
+}
+
+func passkeyRecordPath(dir, reviewID string) string {
+	return filepath.Join(dir, "acks", reviewID+".passkey.json")
 }
 
 // checkFresh requires signedAt within statementMaxAge before now and at most statementMaxSkew after it.
