@@ -202,6 +202,18 @@ func (s Store) List(r review.RepoID) ([]review.Meta, error) {
 	return metas, err
 }
 
+// Repos lists the repos with a directory under the home's repos/.
+func (s Store) Repos() ([]review.RepoID, error) {
+	dirs, err := filepath.Glob(filepath.Join(s.Home, "repos", "*", "*", "*"))
+	repos := make([]review.RepoID, 0, len(dirs))
+	for _, d := range dirs {
+		parts := strings.Split(filepath.ToSlash(d), "/")
+		n := len(parts)
+		repos = append(repos, review.RepoID{Host: parts[n-3], Owner: parts[n-2], Name: parts[n-1]})
+	}
+	return repos, err
+}
+
 func (s Store) SetPostedURL(id, url string) error {
 	rv, err := s.Load(id)
 	if err != nil {

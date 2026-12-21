@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -100,11 +101,25 @@ func (s Signer) SignPasskey(assertion json.RawMessage) func(ctx context.Context,
 			Assertion json.RawMessage     `json:"assertion"`
 		}{st, assertion})
 		_, err := run.Cmd(ctx, s.Timeout, "", bytes.NewReader(b), s.PasskeyCmd[0], append(s.PasskeyCmd[1:], "sign-passkey")...)
-		if err != nil && strings.Contains(err.Error(), "a password is required") {
-			return errors.New("the passkey signer is not set up: run: sudo /usr/local/bin/vouch setup-signer")
-		}
-		return err
+		return passkeyCmdErr(err)
 	}
+}
+
+// EnrollPasskey passes an enrollment body, {"token","response"}, to the passkey signer.
+func (s Signer) EnrollPasskey(ctx context.Context, body io.Reader) error {
+	if len(s.PasskeyCmd) == 0 {
+		return errors.New("no signer command configured")
+	}
+	_, err := run.Cmd(ctx, s.Timeout, "", body, s.PasskeyCmd[0], append(s.PasskeyCmd[1:], "passkey-enroll")...)
+	return passkeyCmdErr(err)
+}
+
+// passkeyCmdErr names the fix when sudo asks for a password, which means setup-signer has not added the rule.
+func passkeyCmdErr(err error) error {
+	if err != nil && strings.Contains(err.Error(), "a password is required") {
+		return errors.New("the passkey signer is not set up: run: sudo /usr/local/bin/vouch setup-signer")
+	}
+	return err
 }
 
 // Verified reports whether dir/acks holds a statement for m's review and key, signed by the signer's key.

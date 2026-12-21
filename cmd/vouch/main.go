@@ -41,6 +41,8 @@ const usage = `usage: vouch <command>
   passkey add --label <name> [--rp-id <host>]   (root) enroll a phone or tablet passkey through a link
   passkey list        list enrolled passkeys and the acks each made
   passkey remove <id>   (root) delete a passkey and list the acks it made
+  ack-server          serve the passkey ack page on ack_listen (publish with: tailscale serve --bg <port>)
+  install-ack-server  run ack-server as a systemd user service
   secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
@@ -118,6 +120,10 @@ func run(args []string) int {
 		return cmdList(ctx, cfg)
 	case "ack":
 		return cmdAck(ctx, cfg, args[1:])
+	case "ack-server":
+		return cmdAckServer(ctx, cfg)
+	case "install-ack-server":
+		return cmdInstallAckServer(ctx, cfg)
 	case "secure":
 		return cmdSecure(ctx, cfg)
 	case "gate":

@@ -2,16 +2,24 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/descope/virtualwebauthn"
+	"github.com/tunedev/vouch/internal/core/review"
 )
 
 var bin string
@@ -1556,5 +1564,170 @@ func TestPrePushPostsFindingsBelowThreshold(t *testing.T) {
 	}
 	if args, _ := os.ReadFile(filepath.Join(w.logs, "gh-pulls.args")); !strings.Contains(string(args), "repos/acme/widget/commits/"+sha+"/pulls") {
 		t.Fatalf("pulls lookup: %s", args)
+	}
+}
+
+// startAckServer runs vouch ack-server on a free loopback port and returns its base URL.
+func (w *world) startAckServer() string {
+	w.t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	w.writeConfig("ack_listen = \"" + addr + "\"\n")
+	c := exec.Command(bin, "ack-server")
+	var errb bytes.Buffer
+	c.Dir, c.Env, c.Stderr = w.checkout, w.env, &errb
+	if err := c.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { c.Process.Kill(); c.Wait() })
+	base := "http://" + addr
+	w.waitFor("ack-server to listen", func() bool {
+		res, err := http.Get(base + "/")
+		if err == nil {
+			res.Body.Close()
+		}
+		return err == nil
+	})
+	return base
+}
+
+func httpGet(t *testing.T, url string) string {
+	t.Helper()
+	res, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return string(b)
+}
+
+func httpPost(t *testing.T, url, body string) (int, string) {
+	t.Helper()
+	res, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// remoteAck asks the server for review id's challenge, has d assert over it, and posts the ack with the
+// statement edit returns for the server's statement bytes.
+func remoteAck(t *testing.T, base, id string, d device, counter uint32, edit func([]byte) []byte) (int, string) {
+	t.Helper()
+	code, body := httpPost(t, base+"/review/"+id+"/challenge", "{}")
+	if code != 200 {
+		t.Fatalf("challenge: %d %s", code, body)
+	}
+	var c struct {
+		Statement json.RawMessage `json:"statement"`
+		Challenge string          `json:"challenge"`
+	}
+	if err := json.Unmarshal([]byte(body), &c); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(c.Challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := d.cred
+	cred.Counter = counter
+	assertion := virtualwebauthn.CreateAssertionResponse(localRP, d.auth, cred,
+		virtualwebauthn.AssertionOptions{Challenge: challenge, RelyingPartyID: localRP.ID})
+	b, _ := json.Marshal(map[string]any{"statement": json.RawMessage(edit(c.Statement)), "assertion": json.RawMessage(assertion)})
+	return httpPost(t, base+"/review/"+id+"/ack", string(b))
+}
+
+func verbatim(b []byte) []byte { return b }
+
+// offsetSignedAt rewrites signed_at to the same instant at +01:00.
+func offsetSignedAt(t *testing.T) func([]byte) []byte {
+	return func(b []byte) []byte {
+		var st review.AckStatement
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+		at := st.SignedAt.In(time.FixedZone("", 3600)).Format(time.RFC3339Nano)
+		return []byte(strings.Replace(string(b), st.SignedAt.Format(time.RFC3339Nano), at, 1))
+	}
+}
+
+func TestRemoteAckLetsThePushThrough(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	_, discord := w.passkeySigner(http.StatusNoContent)
+	if _, errOut, code := w.vouch("", "secure"); code != 0 {
+		t.Fatalf("secure: %d %s", code, errOut)
+	}
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+	dev := newDevice()
+	w.addPasskey(dev, "ipad")
+	base := w.startAckServer()
+
+	if list := httpGet(t, base+"/"); !strings.Contains(list, `href="/review/`+id+`"`) {
+		t.Fatalf("pending list does not offer %s:\n%s", id, list)
+	}
+	if code, body := remoteAck(t, base, id, dev, 1, offsetSignedAt(t)); code == 200 || !strings.Contains(body, "reload the page and ack again") {
+		t.Fatalf("a re-encoded statement must be refused: %d %s", code, body)
+	}
+	if code, body := remoteAck(t, base, id, dev, 2, verbatim); code != 200 {
+		t.Fatalf("ack: %d %s", code, body)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("a passkey ack must let the push through: %d %s", code, errOut)
+	}
+	if list := httpGet(t, base+"/"); strings.Contains(list, id) {
+		t.Fatalf("an acked review is still pending:\n%s", list)
+	}
+	want := "github.com/acme/widget review " + id + " acked with passkey ipad"
+	if !slices.Contains(discord.messages(), want) {
+		t.Fatalf("discord got %q, want %q", discord.messages(), want)
+	}
+}
+
+func TestRemoteAckIsRefusedForAStandardRepo(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	dir, _ := w.passkeySigner(http.StatusNoContent)
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+	dev := newDevice()
+	w.addPasskey(dev, "ipad")
+	base := w.startAckServer()
+	if code, body := remoteAck(t, base, id, dev, 1, verbatim); code == 200 || !strings.Contains(body, "passkey acks are for signed repos") {
+		t.Fatalf("%d %s", code, body)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*")); len(m) != 0 {
+		t.Fatalf("nothing may be signed: %v", m)
+	}
+}
+
+func TestInstallAckServerWritesAndStartsTheUserUnit(t *testing.T) {
+	w := newWorld(t)
+	fake := t.TempDir()
+	calls := filepath.Join(w.logs, "systemctl.calls")
+	script := "#!/bin/sh\necho \"$@\" >> " + calls + "\n"
+	if err := os.WriteFile(filepath.Join(fake, "systemctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.env = append(w.env, "PATH="+fake+":"+os.Getenv("PATH"))
+	if out, errOut, code := w.vouch("", "install-ack-server"); code != 0 || !strings.Contains(out, "tailscale serve --bg 8475") {
+		t.Fatalf("%d %s %s", code, out, errOut)
+	}
+	unit, err := os.ReadFile(filepath.Join(filepath.Dir(w.home), ".config", "systemd", "user", "vouch-ack-server.service"))
+	if err != nil || !strings.Contains(string(unit), "ExecStart=%h/.local/bin/vouch ack-server\n") || !strings.Contains(string(unit), "Restart=on-failure\n") {
+		t.Fatalf("unit %s (%v)", unit, err)
+	}
+	if b, _ := os.ReadFile(calls); !strings.Contains(string(b), "--user enable --now vouch-ack-server.service") {
+		t.Fatalf("systemctl calls:\n%s", b)
 	}
 }
