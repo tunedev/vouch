@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -38,7 +39,7 @@ type Item struct {
 
 // Deps are the server's steps. Challenge returns the statement bytes for review id, their SHA-256 and the
 // active credential ids; Ack signs the posted statement with the assertion; Enroll passes an enrollment
-// body to the signer.
+// body to the signer; RPID is the relying party's host, or "" before one is set up.
 type Deps struct {
 	Pending   func(ctx context.Context) ([]Item, error)
 	Load      func(id string) (review.Review, error)
@@ -46,9 +47,10 @@ type Deps struct {
 	Ack       func(ctx context.Context, id string, statement review.AckStatement, assertion json.RawMessage) error
 	Enroll    func(ctx context.Context, body io.Reader) error
 	Now       func() time.Time
+	RPID      func() string
 }
 
-// New routes the ack and enrollment pages to d.
+// New routes the ack and enrollment pages to d, for requests whose Host is a loopback name or the RP host.
 func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", d.list)
@@ -58,7 +60,25 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /enroll", d.enrollPage)
 	mux.HandleFunc("POST /enroll", d.enroll)
 	mux.Handle("GET /page.js", http.FileServerFS(assets))
-	return mux
+	return d.knownHost(mux)
+}
+
+// knownHost refuses a request whose Host, without its port, is not localhost, a loopback IP or the RP host,
+// so a page on another name that resolves to this machine cannot read it.
+func (d Deps) knownHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		ip := net.ParseIP(host)
+		rp := d.RPID()
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) && (rp == "" || host != rp) {
+			http.Error(w, "unknown host "+r.Host, http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Challenger builds a Challenge step: the json.Marshal encoding of review id's statement at now, its
@@ -80,6 +100,7 @@ func Challenger(load func(id string) (review.Review, error), now func() time.Tim
 }
 
 type view struct {
+	RPID     string
 	Now      time.Time
 	Ackable  []Item
 	Blocked  []Item
@@ -89,7 +110,7 @@ type view struct {
 }
 
 func (d Deps) render(w http.ResponseWriter, v view) {
-	v.Now = d.Now()
+	v.Now, v.RPID = d.Now(), d.RPID()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := page.Execute(w, v); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

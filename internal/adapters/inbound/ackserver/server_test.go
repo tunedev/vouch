@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tunedev/vouch/internal/adapters/outbound/store"
 	"github.com/tunedev/vouch/internal/core/review"
 )
 
@@ -33,13 +34,21 @@ func fakeDeps() Deps {
 		Ack:    func(context.Context, string, review.AckStatement, json.RawMessage) error { return nil },
 		Enroll: func(context.Context, io.Reader) error { return nil },
 		Now:    func() time.Time { return now },
+		RPID:   func() string { return "pc.tail.ts.net" },
 	}
 }
 
 func serve(t *testing.T, d Deps, method, path, body string) (int, string) {
 	t.Helper()
+	return serveHost(t, d, "127.0.0.1:8475", method, path, body)
+}
+
+func serveHost(t *testing.T, d Deps, host, method, path, body string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = host
 	rec := httptest.NewRecorder()
-	New(d).ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	New(d).ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
 }
 
@@ -114,5 +123,47 @@ func TestAckShowsTheSignerError(t *testing.T) {
 	}
 	if posted != st {
 		t.Fatalf("posted %+v, want %+v", posted, st)
+	}
+}
+
+func TestReviewIDsThatAreNotReviewIDsLoadNothing(t *testing.T) {
+	st := store.Store{Home: t.TempDir()}
+	if _, err := st.Save(review.Review{Meta: meta, Result: review.Result{Verdict: "ok"}}); err != nil {
+		t.Fatal(err)
+	}
+	d := fakeDeps()
+	d.Load = st.Load
+	if code, body := serve(t, d, "GET", "/review/"+meta.ID, ""); code != 200 {
+		t.Fatalf("a real id: %d %s", code, body)
+	}
+	for _, path := range []string{"/review/%2A", "/review/..%2F..%2F..%2Ftmp%2Fx"} {
+		if code, body := serve(t, d, "GET", path, ""); code != 404 || strings.Contains(body, meta.ID) {
+			t.Fatalf("%s: %d %s", path, code, body)
+		}
+	}
+}
+
+func TestOnlyLoopbackAndTheRPHostAreServed(t *testing.T) {
+	d := fakeDeps()
+	for _, host := range []string{"127.0.0.1:8475", "localhost:8475", "127.0.0.1", "pc.tail.ts.net"} {
+		if code, body := serveHost(t, d, host, "GET", "/", ""); code != 200 {
+			t.Fatalf("%s: %d %s", host, code, body)
+		}
+	}
+	for _, host := range []string{"evil.example", "evil.example:8475"} {
+		if code, _ := serveHost(t, d, host, "GET", "/", ""); code != 421 {
+			t.Fatalf("%s: %d, want 421", host, code)
+		}
+	}
+	d.RPID = func() string { return "" }
+	if code, _ := serveHost(t, d, "pc.tail.ts.net", "GET", "/", ""); code != 421 {
+		t.Fatalf("with no rp.json only loopback is served, got %d", code)
+	}
+}
+
+func TestPageCarriesTheRPID(t *testing.T) {
+	_, body := serve(t, fakeDeps(), "GET", "/enroll", "")
+	if !strings.Contains(body, `data-rp-id="pc.tail.ts.net"`) {
+		t.Fatalf("enroll page:\n%s", body)
 	}
 }

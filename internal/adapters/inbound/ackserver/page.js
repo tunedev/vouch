@@ -1,6 +1,7 @@
 "use strict";
 
 const result = document.getElementById("result");
+const rpId = document.body.dataset.rpId;
 
 function decode(s) {
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
@@ -42,7 +43,7 @@ async function ack(id) {
   const base = "/review/" + encodeURIComponent(id);
   const c = JSON.parse(await post(base + "/challenge", {}));
   const cred = await navigator.credentials.get({ publicKey: {
-    challenge: decode(c.challenge), rpId: location.hostname, userVerification: "required",
+    challenge: decode(c.challenge), rpId, userVerification: "required",
     allowCredentials: (c.credentials || []).map((cid) => ({ type: "public-key", id: decode(cid) })),
   } });
   return post(base + "/ack", { statement: c.statement, assertion: assertionJSON(cred) });
@@ -51,7 +52,7 @@ async function ack(id) {
 async function enroll(algs) {
   const token = location.hash.slice(1);
   const cred = await navigator.credentials.create({ publicKey: {
-    challenge: decode(token), rp: { id: location.hostname, name: "vouch" },
+    challenge: decode(token), rp: { id: rpId, name: "vouch" },
     user: { id: new TextEncoder().encode("vouch"), name: "vouch", displayName: "vouch" },
     pubKeyCredParams: algs,
     authenticatorSelection: { userVerification: "required", residentKey: "preferred" },

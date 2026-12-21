@@ -70,6 +70,19 @@ func ackDeps(cfg config.Config) ackserver.Deps {
 		},
 		Enroll: sg.EnrollPasskey,
 		Now:    time.Now,
+		RPID:   rpID(sg.Dir),
+	}
+}
+
+// rpID reads rp.json's host on each call, so a relying party set up after the server starts is served;
+// with no readable rp.json it is "".
+func rpID(dir string) func() string {
+	return func() string {
+		rp, err := signer.ReadRP(dir)
+		if err != nil {
+			return ""
+		}
+		return rp.ID
 	}
 }
 

@@ -219,3 +219,19 @@ func TestLoadReadsReviewWithoutObservations(t *testing.T) {
 		t.Fatalf("got %+v %v", got.Result, err)
 	}
 }
+
+func TestLoadRefusesAnIDThatIsNotAReviewID(t *testing.T) {
+	s := Store{Home: t.TempDir()}
+	if _, err := s.Save(rv("r1", "pr7", "aaa", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(s.Home, "x")
+	os.MkdirAll(outside, 0o755)
+	os.WriteFile(filepath.Join(outside, "meta.json"), []byte(`{"id":"x"}`), 0o644)
+	os.WriteFile(filepath.Join(outside, "review.json"), []byte(`{"verdict":"ok","findings":[]}`), 0o644)
+	for _, id := range []string{"*", "r?", "[r]1", "../../../../../x"} {
+		if _, err := s.Load(id); err == nil || !strings.Contains(err.Error(), "not a review id") {
+			t.Fatalf("Load(%q): %v", id, err)
+		}
+	}
+}

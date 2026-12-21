@@ -114,7 +114,11 @@ func mustJSON(v any) []byte {
 	return b
 }
 
+// Load reads review id, refusing an id that is not a review id.
 func (s Store) Load(id string) (review.Review, error) {
+	if !review.ValidID(id) {
+		return review.Review{}, fmt.Errorf("%q is not a review id", id)
+	}
 	matches, _ := filepath.Glob(filepath.Join(s.Home, "repos", "*", "*", "*", "reviews", id))
 	if len(matches) != 1 {
 		return review.Review{}, fmt.Errorf("review %s not found", id)

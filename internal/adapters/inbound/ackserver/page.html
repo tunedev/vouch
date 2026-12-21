@@ -12,7 +12,7 @@ button, .button { font-size: 1em; padding: .4em 1em; }
 #result { white-space: pre-wrap; font-weight: bold; }
 </style>
 </head>
-<body>
+<body data-rp-id="{{.RPID}}">
 {{- if .Enroll}}
 <h1>Enroll a passkey</h1>
 <p>Save a passkey for vouch on this device. The terminal running <code>vouch passkey add</code> activates it.</p>
