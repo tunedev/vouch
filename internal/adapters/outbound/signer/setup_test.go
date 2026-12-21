@@ -10,15 +10,13 @@ import (
 	"time"
 )
 
-func TestSudoersRequiresPasswordEveryTime(t *testing.T) {
+func TestSudoersAllowsPasskeyCommandsWithoutPassword(t *testing.T) {
 	got := Sudoers("tunedev")
 	want := "Defaults!/usr/local/lib/vouch/vouch-sign timestamp_timeout=0\n" +
-		"tunedev ALL=(vouchack) /usr/local/lib/vouch/vouch-sign sign\n"
+		"tunedev ALL=(vouchack) /usr/local/lib/vouch/vouch-sign sign\n" +
+		"tunedev ALL=(vouchack) NOPASSWD: /usr/local/lib/vouch/vouch-sign sign-passkey, /usr/local/lib/vouch/vouch-sign passkey-enroll\n"
 	if got != want {
 		t.Fatalf("sudoers:\n%s\nwant:\n%s", got, want)
-	}
-	if strings.Contains(got, "NOPASSWD") {
-		t.Fatal("the signer must always ask for the password")
 	}
 	if _, err := exec.LookPath("visudo"); err == nil {
 		f := filepath.Join(t.TempDir(), "vouch")

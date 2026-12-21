@@ -182,3 +182,14 @@ func TestFromEnvChecksSudoersOnlyForDefaultCmd(t *testing.T) {
 		t.Fatalf("a custom command has no sudoers rule, got %q", s.Sudoers)
 	}
 }
+
+func TestFromEnvPasskeyCmd(t *testing.T) {
+	env := map[string]string{}
+	if s := FromEnv(func(k string) string { return env[k] }, time.Minute); strings.Join(s.PasskeyCmd, " ") != "sudo -n -u vouchack /usr/local/lib/vouch/vouch-sign" {
+		t.Fatalf("default passkey command %q", s.PasskeyCmd)
+	}
+	env["VOUCH_SIGNER_CMD"] = "/bin/true x"
+	if s := FromEnv(func(k string) string { return env[k] }, time.Minute); strings.Join(s.PasskeyCmd, " ") != "/bin/true x" || strings.Join(s.Cmd, " ") != "/bin/true x" {
+		t.Fatalf("VOUCH_SIGNER_CMD sets both: %q %q", s.Cmd, s.PasskeyCmd)
+	}
+}

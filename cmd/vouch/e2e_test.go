@@ -17,6 +17,10 @@ import (
 var bin string
 
 func TestMain(m *testing.M) {
+	if os.Getenv("VOUCH_TEST_SLEEP") != "" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
 	dir, _ := os.MkdirTemp("", "vouch-bin-")
 	bin = filepath.Join(dir, "vouch")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {

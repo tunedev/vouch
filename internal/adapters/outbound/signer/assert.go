@@ -16,14 +16,12 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/tunedev/vouch/internal/adapters/outbound/discord"
 	"github.com/tunedev/vouch/internal/core/review"
 )
 
 const (
 	statementMaxAge  = 10 * time.Minute
 	statementMaxSkew = time.Minute
-	postTimeout      = 10 * time.Second
 )
 
 type passkeyInput struct {
@@ -31,11 +29,37 @@ type passkeyInput struct {
 	Assertion json.RawMessage     `json:"assertion"`
 }
 
-// passkeyAck records which passkey made an ack, beside the ack in dir/acks.
-type passkeyAck struct {
+// PasskeyAck records which passkey made the ack of review ReviewID, beside the ack in dir/acks; the
+// review id is the record's file name.
+type PasskeyAck struct {
+	ReviewID   string    `json:"-"`
 	Credential string    `json:"credential"`
 	Label      string    `json:"label"`
 	At         time.Time `json:"at"`
+}
+
+// PasskeyAcks lists the acks credential id made.
+func PasskeyAcks(dir, id string) ([]PasskeyAck, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "acks", "*.passkey.json"))
+	if err != nil {
+		return nil, err
+	}
+	var acks []PasskeyAck
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var a PasskeyAck
+		if err := json.Unmarshal(b, &a); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if a.Credential == id {
+			a.ReviewID = strings.TrimSuffix(filepath.Base(path), ".passkey.json")
+			acks = append(acks, a)
+		}
+	}
+	return acks, nil
 }
 
 // SignWithPasskey verifies the sign-passkey body read from in, an active passkey's assertion over the
@@ -72,7 +96,7 @@ func SignWithPasskey(ctx context.Context, dir string, in io.Reader, now time.Tim
 	if sig, err = signAndWrite(ctx, dir, body, st, timeout); err != nil {
 		return nil, "", err
 	}
-	rec, _ := json.Marshal(passkeyAck{Credential: pk.ID(), Label: pk.Label, At: now})
+	rec, _ := json.Marshal(PasskeyAck{Credential: pk.ID(), Label: pk.Label, At: now})
 	return sig, pk.Label, writeMode(filepath.Join(dir, "acks", st.ReviewID+".passkey.json"), rec, 0o644)
 }
 
@@ -156,16 +180,4 @@ func activePasskeys(dir string) ([]Passkey, error) {
 		return nil, errors.New("no active passkey: run: sudo /usr/local/bin/vouch passkey add")
 	}
 	return active, nil
-}
-
-// PostSigner posts text to the signer's webhook, dir/discord_webhook.
-func PostSigner(ctx context.Context, dir, text string) error {
-	b, err := os.ReadFile(filepath.Join(dir, "discord_webhook"))
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("no signer webhook: run: sudo /usr/local/bin/vouch passkey webhook")
-	}
-	if err != nil {
-		return err
-	}
-	return discord.Post(ctx, strings.TrimSpace(string(b)), text, postTimeout)
 }

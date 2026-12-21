@@ -1,0 +1,355 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mdp/qrterminal/v4"
+	"github.com/tunedev/vouch/internal/adapters/outbound/signer"
+	"github.com/tunedev/vouch/internal/core/review"
+	runner "github.com/tunedev/vouch/internal/run"
+)
+
+const passkeyUsage = "usage: vouch passkey webhook | add --label <name> [--rp-id <host>] | list | remove <id>"
+
+// cmdSignPasskey is the signer side of a passkey ack: it signs, then announces the ack on the signer's
+// webhook. A failed announcement is reported and leaves the ack in place.
+func cmdSignPasskey() int {
+	dir := signer.FromEnv(os.Getenv, 0).Dir
+	body, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vouch sign-passkey:", err)
+		return 1
+	}
+	ctx := context.Background()
+	sig, label, err := signer.SignWithPasskey(ctx, dir, bytes.NewReader(body), time.Now(), time.Minute)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vouch sign-passkey:", err)
+		return 1
+	}
+	os.Stdout.Write(sig)
+	var in struct {
+		Statement review.AckStatement `json:"statement"`
+	}
+	json.Unmarshal(body, &in)
+	text := in.Statement.Repo + " review " + in.Statement.ReviewID + " acked with passkey " + label
+	if err := signer.PostSigner(ctx, dir, text); err != nil {
+		fmt.Fprintln(os.Stderr, "vouch sign-passkey: announcing the ack:", err)
+	}
+	return 0
+}
+
+// cmdPasskeyEnroll is the signer side of an enrollment: it stores the new credential inactive and prints its id.
+func cmdPasskeyEnroll() int {
+	pk, err := signer.Enroll(signer.FromEnv(os.Getenv, 0).Dir, os.Stdin, time.Now())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vouch passkey-enroll:", err)
+		return 1
+	}
+	fmt.Println(pk.ID())
+	return 0
+}
+
+func cmdPasskey(args []string) int {
+	s := signer.FromEnv(os.Getenv, 0)
+	switch {
+	case len(args) == 1 && args[0] == "webhook":
+		return rootOnly(s.Dir, "webhook", func() int { return passkeyWebhook(s.Dir) })
+	case len(args) >= 1 && args[0] == "add":
+		return rootOnly(s.Dir, "add", func() int { return passkeyAdd(s, args[1:]) })
+	case len(args) == 1 && args[0] == "list":
+		return passkeyList(s.Dir)
+	case len(args) == 2 && args[0] == "remove":
+		return rootOnly(s.Dir, "remove", func() int { return passkeyRemove(s.Dir, args[1]) })
+	}
+	fmt.Fprintln(os.Stderr, passkeyUsage)
+	return 2
+}
+
+// rootOnly runs cmd against the production signer dir only as root through sudo, with no agent process of
+// the invoking user running. Against any other dir it runs cmd as is.
+func rootOnly(dir, name string, cmd func() int) int {
+	if dir != signer.DefaultDir {
+		return cmd()
+	}
+	uid, err := strconv.Atoi(os.Getenv("SUDO_UID"))
+	if os.Geteuid() != 0 || err != nil {
+		return fail(fmt.Errorf("run it through sudo: sudo /usr/local/bin/vouch passkey %s", name))
+	}
+	if agents := agentProcesses(uid); len(agents) > 0 {
+		return fail(fmt.Errorf("stop these, then rerun: %s", strings.Join(agents, ", ")))
+	}
+	return cmd()
+}
+
+// agentProcesses names the processes of uid that are Claude Code, foundry work or vouch review.
+func agentProcesses(uid int) []string {
+	procs, _ := filepath.Glob("/proc/[0-9]*")
+	var found []string
+	for _, proc := range procs {
+		fi, err := os.Stat(proc)
+		if err != nil {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != uid {
+			continue
+		}
+		if name := agentName(proc); name != "" {
+			found = append(found, name+" (pid "+filepath.Base(proc)+")")
+		}
+	}
+	return found
+}
+
+// agentName is the agent proc runs, from its comm and cmdline, or "".
+func agentName(proc string) string {
+	comm, _ := os.ReadFile(filepath.Join(proc, "comm"))
+	cmdline, _ := os.ReadFile(filepath.Join(proc, "cmdline"))
+	argv := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	if strings.TrimSpace(string(comm)) == "claude" || filepath.Base(argv[0]) == "claude" {
+		return "claude"
+	}
+	if len(argv) < 2 {
+		return ""
+	}
+	switch cmd := filepath.Base(argv[0]) + " " + argv[1]; cmd {
+	case "foundry work", "vouch review":
+		return cmd
+	}
+	return ""
+}
+
+// passkeyWebhook makes a webhook URL typed at the terminal the signer's, once its test message arrived.
+func passkeyWebhook(dir string) int {
+	in := bufio.NewReader(os.Stdin)
+	fmt.Print("Discord webhook URL for the signer's announcements: ")
+	url, err := readLine(in)
+	if err != nil {
+		return fail(err)
+	}
+	if err := signer.TryWebhook(context.Background(), url); err != nil {
+		return fail(err)
+	}
+	fmt.Print("Did the test message arrive in your own channel? [y/N] ")
+	if answer, _ := readLine(in); answer != "y" && answer != "yes" {
+		return fail(errors.New("webhook not saved"))
+	}
+	if err := signer.WriteSignerWebhook(dir, url); err != nil {
+		return fail(err)
+	}
+	fmt.Println("vouch: signer webhook saved")
+	return 0
+}
+
+func readLine(in *bufio.Reader) (string, error) {
+	line, err := in.ReadString('\n')
+	if line = strings.TrimSpace(line); line == "" && err != nil {
+		return "", errors.New("no input")
+	}
+	return line, nil
+}
+
+// passkeyAdd enrolls a passkey through a one-time link and activates it once its enrollment is announced.
+func passkeyAdd(s signer.Signer, args []string) int {
+	fs := flag.NewFlagSet("passkey add", flag.ContinueOnError)
+	label := fs.String("label", "", "name of the device holding the passkey")
+	rpID := fs.String("rp-id", "", "relying party host on first use; default: this machine's Tailscale name")
+	if err := fs.Parse(args); err != nil || *label == "" || fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, passkeyUsage)
+		return 2
+	}
+	ctx := context.Background()
+	now := time.Now()
+	for _, check := range []func() error{s.Ready, func() error { return signer.SignerWebhookReady(s.Dir) },
+		func() error { return signer.RemoveStaleInactive(s.Dir, now) }} {
+		if err := check(); err != nil {
+			return fail(err)
+		}
+	}
+	rp, err := relyingParty(ctx, s.Dir, *rpID)
+	if err != nil {
+		return fail(err)
+	}
+	token, err := signer.NewEnrollment(s.Dir, *label, now)
+	if err != nil {
+		return fail(err)
+	}
+	link := "https://" + rp.ID + "/enroll#" + token
+	fmt.Println("Open this link on the device:")
+	fmt.Println(link)
+	qrterminal.GenerateHalfBlock(link, qrterminal.L, os.Stdout)
+	fmt.Println("Press Enter once the device says the passkey was saved; the link expires in 10 minutes.")
+	if err := awaitEnter(now.Add(signer.EnrollWindow)); err != nil {
+		return fail(err)
+	}
+	return activateEnrolled(ctx, s.Dir, token)
+}
+
+// relyingParty reads rp.json, writing it on first use from rpID or this machine's Tailscale name.
+func relyingParty(ctx context.Context, dir, rpID string) (signer.RP, error) {
+	rp, err := signer.ReadRP(dir)
+	if err == nil {
+		if rpID != "" && rpID != rp.ID {
+			return rp, fmt.Errorf("rp.json names %s and enrolled passkeys are bound to it; --rp-id %s not applied", rp.ID, rpID)
+		}
+		return rp, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return rp, err
+	}
+	if rpID == "" {
+		if rpID, err = tailscaleName(ctx); err != nil {
+			return rp, err
+		}
+	}
+	rp = signer.RP{ID: rpID, Origin: "https://" + rpID}
+	if err := signer.WriteRP(dir, rp); err != nil {
+		return rp, err
+	}
+	fmt.Println("vouch: relying party", rp.ID, "written to rp.json")
+	return rp, nil
+}
+
+// tailscaleName is this machine's MagicDNS name, without its trailing dot.
+func tailscaleName(ctx context.Context) (string, error) {
+	out, err := runner.Cmd(ctx, 10*time.Second, "", nil, "tailscale", "status", "--json")
+	if err != nil {
+		return "", err
+	}
+	var st struct{ Self struct{ DNSName string } }
+	if err := json.Unmarshal(out, &st); err != nil {
+		return "", fmt.Errorf("tailscale status: %w", err)
+	}
+	name := strings.TrimSuffix(st.Self.DNSName, ".")
+	if name == "" {
+		return "", errors.New("tailscale reports no DNS name for this machine: pass --rp-id")
+	}
+	return name, nil
+}
+
+// awaitEnter waits for a line on stdin until deadline. The reading goroutine ends with the process.
+func awaitEnter(deadline time.Time) error {
+	line := make(chan error, 1)
+	go func() {
+		_, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		line <- err
+	}()
+	select {
+	case err := <-line:
+		if err != nil {
+			return errors.New("stopped before Enter; nothing was activated")
+		}
+		return nil
+	case <-time.After(time.Until(deadline)):
+		return errors.New("the enrollment link expired; nothing was activated")
+	}
+}
+
+// activateEnrolled activates the one passkey that arrived for token once its enrollment is announced, and
+// removes every passkey for a raced token.
+func activateEnrolled(ctx context.Context, dir, token string) int {
+	st, err := signer.Enrollment(dir, token)
+	if err != nil {
+		return fail(err)
+	}
+	if st.Raced {
+		for _, id := range st.Credentials {
+			if err := signer.RemovePasskey(dir, id); err != nil {
+				return fail(err)
+			}
+		}
+		return fail(errors.New("enrollment raced: more than one passkey answered the link; removed them, run passkey add again"))
+	}
+	if len(st.Credentials) != 1 {
+		return fail(errors.New("no passkey arrived for the link"))
+	}
+	pk, err := findPasskey(dir, st.Credentials[0])
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Printf("vouch: passkey %s label %s aaguid %x\n", pk.ID(), pk.Label, pk.Authenticator.AAGUID)
+	if err := signer.PostSigner(ctx, dir, "passkey "+pk.Label+" added to vouch"); err != nil {
+		return fail(fmt.Errorf("announcing the passkey failed, so it stays inactive: %w; rerun passkey add once Discord is reachable", err))
+	}
+	if err := signer.Activate(dir, pk.ID()); err != nil {
+		return fail(err)
+	}
+	fmt.Printf("vouch: passkey %s active\n", pk.Label)
+	return 0
+}
+
+func findPasskey(dir, id string) (signer.Passkey, error) {
+	pks, err := signer.Passkeys(dir)
+	if err != nil {
+		return signer.Passkey{}, err
+	}
+	for _, pk := range pks {
+		if pk.ID() == id {
+			return pk, nil
+		}
+	}
+	return signer.Passkey{}, fmt.Errorf("no passkey %s", id)
+}
+
+// passkeyList prints each passkey and the acks it made.
+func passkeyList(dir string) int {
+	pks, err := signer.Passkeys(dir)
+	if err != nil {
+		return fail(err)
+	}
+	for _, pk := range pks {
+		state := "inactive"
+		if pk.Active {
+			state = "active"
+		}
+		fmt.Printf("%s %s %s added %s\n", pk.Label, state, pk.ID(), pk.AddedAt.Format(time.RFC3339))
+		acks, err := signer.PasskeyAcks(dir, pk.ID())
+		if err != nil {
+			return fail(err)
+		}
+		printAcks(acks)
+	}
+	return 0
+}
+
+func printAcks(acks []signer.PasskeyAck) {
+	for _, a := range acks {
+		fmt.Printf("  acked %s at %s\n", a.ReviewID, a.At.Format(time.RFC3339))
+	}
+}
+
+// passkeyRemove deletes passkey id and prints the acks it made, which still count.
+func passkeyRemove(dir, id string) int {
+	pk, err := findPasskey(dir, id)
+	if err != nil {
+		return fail(err)
+	}
+	acks, err := signer.PasskeyAcks(dir, id)
+	if err != nil {
+		return fail(err)
+	}
+	if err := signer.RemovePasskey(dir, id); err != nil {
+		return fail(err)
+	}
+	fmt.Printf("vouch: removed passkey %s %s\n", pk.Label, id)
+	if len(acks) == 0 {
+		fmt.Println("vouch: it made no acks")
+		return 0
+	}
+	fmt.Println("vouch: the acks it made still count; ack that work again if it is in doubt:")
+	printAcks(acks)
+	return 0
+}

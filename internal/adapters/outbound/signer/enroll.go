@@ -54,7 +54,7 @@ func pendingPath(dir, token string) string {
 	return filepath.Join(pendingDir(dir), hex.EncodeToString(sum[:]))
 }
 
-// NewEnrollment records an enrollment for label, valid for enrollWindow from now, and returns its token.
+// NewEnrollment records an enrollment for label, valid for EnrollWindow from now, and returns its token.
 func NewEnrollment(dir, label string, now time.Time) (string, error) {
 	if err := ensureRegistry(dir); err != nil {
 		return "", err
@@ -62,8 +62,8 @@ func NewEnrollment(dir, label string, now time.Time) (string, error) {
 	raw := make([]byte, 32)
 	rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	b, _ := json.Marshal(pending{Expires: now.Add(enrollWindow), Label: label})
-	return token, writeMode(pendingPath(dir, token), b, 0o600)
+	b, _ := json.Marshal(pending{Expires: now.Add(EnrollWindow), Label: label})
+	return token, writeOwned(pendingPath(dir, token), b, 0o600)
 }
 
 // Enroll verifies the passkey-enroll body read from in against rp.json and the token's pending enrollment,

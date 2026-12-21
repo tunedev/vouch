@@ -22,10 +22,12 @@ const (
 	User        = "vouchack"
 )
 
-// Sudoers lets person run the signer as the signer identity, asking for the password on every use.
+// Sudoers lets person run the signer as the signer identity: sign asks for the password on every use;
+// sign-passkey and passkey-enroll need none, since each needs a passkey or an enrollment token.
 func Sudoers(person string) string {
 	return "Defaults!" + SignerBin + " timestamp_timeout=0\n" +
-		person + " ALL=(" + User + ") " + SignerBin + " sign\n"
+		person + " ALL=(" + User + ") " + SignerBin + " sign\n" +
+		person + " ALL=(" + User + ") NOPASSWD: " + SignerBin + " sign-passkey, " + SignerBin + " passkey-enroll\n"
 }
 
 // Setup creates the signer identity, key, ack directory, signer binary copy and sudoers rule, and returns
@@ -143,19 +145,29 @@ func signerIDs() (int, int, error) {
 	return uid, gid, err
 }
 
+// ensureDirs creates the signer's directories, owned by the signer identity.
 func ensureDirs() error {
 	uid, gid, err := signerIDs()
 	if err != nil {
 		return err
 	}
-	for _, d := range []string{DefaultDir, filepath.Join(DefaultDir, "acks")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	dirs := []struct {
+		path string
+		mode os.FileMode
+	}{
+		{DefaultDir, 0o755},
+		{filepath.Join(DefaultDir, "acks"), 0o755},
+		{passkeysDir(DefaultDir), 0o755},
+		{pendingDir(DefaultDir), 0o700},
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d.path, d.mode); err != nil {
 			return err
 		}
-		if err := os.Chown(d, uid, gid); err != nil {
+		if err := os.Chown(d.path, uid, gid); err != nil {
 			return err
 		}
-		if err := os.Chmod(d, 0o755); err != nil {
+		if err := os.Chmod(d.path, d.mode); err != nil {
 			return err
 		}
 	}

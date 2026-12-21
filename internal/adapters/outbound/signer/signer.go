@@ -20,29 +20,34 @@ import (
 const (
 	DefaultDir = "/var/lib/vouch"
 	DefaultCmd = "sudo -u vouchack /usr/local/lib/vouch/vouch-sign"
-	Namespace  = "vouch-ack"
-	Identity   = "vouch"
+	// DefaultPasskeyCmd runs the signer's passkey commands, which sudoers allows without a password.
+	DefaultPasskeyCmd = "sudo -n -u vouchack /usr/local/lib/vouch/vouch-sign"
+	Namespace         = "vouch-ack"
+	Identity          = "vouch"
 )
 
-// Signer signs through Cmd and verifies against Dir; Sudoers, when set, is the sudoers rule Cmd relies on.
+// Signer signs through Cmd, or PasskeyCmd for passkey acks and enrollment, and verifies against Dir;
+// Sudoers, when set, is the sudoers rule both commands rely on.
 type Signer struct {
-	Dir     string
-	Cmd     []string
-	Sudoers string
-	Timeout time.Duration
+	Dir        string
+	Cmd        []string
+	PasskeyCmd []string
+	Sudoers    string
+	Timeout    time.Duration
 }
 
-// FromEnv is the production signer, with VOUCH_SIGNER_DIR and VOUCH_SIGNER_CMD as test seams.
+// FromEnv is the production signer, with VOUCH_SIGNER_DIR and VOUCH_SIGNER_CMD as test seams;
+// VOUCH_SIGNER_CMD sets both commands.
 func FromEnv(getenv func(string) string, timeout time.Duration) Signer {
 	dir, cmd := getenv("VOUCH_SIGNER_DIR"), getenv("VOUCH_SIGNER_CMD")
 	if dir == "" {
 		dir = DefaultDir
 	}
-	sudoers := ""
+	passkeyCmd, sudoers := cmd, ""
 	if cmd == "" {
-		cmd, sudoers = DefaultCmd, SudoersPath
+		cmd, passkeyCmd, sudoers = DefaultCmd, DefaultPasskeyCmd, SudoersPath
 	}
-	return Signer{Dir: dir, Cmd: strings.Fields(cmd), Sudoers: sudoers, Timeout: timeout}
+	return Signer{Dir: dir, Cmd: strings.Fields(cmd), PasskeyCmd: strings.Fields(passkeyCmd), Sudoers: sudoers, Timeout: timeout}
 }
 
 // AllowedSignersLine is the allowed_signers entry trusting pub for vouch acks.

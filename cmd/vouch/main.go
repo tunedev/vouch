@@ -37,6 +37,10 @@ const usage = `usage: vouch <command>
   post [--await] <review-id>   publish an archived review to its PR; --await waits for the PR to reach its commit
   ack [review-id]     acknowledge a review's findings (user only)
   setup-signer [--rotate]   (root, from /usr/local/bin) create the ack signer, or replace its key
+  passkey webhook     (root) set the Discord webhook the signer announces passkey events on
+  passkey add --label <name> [--rp-id <host>]   (root) enroll a phone or tablet passkey through a link
+  passkey list        list enrolled passkeys and the acks each made
+  passkey remove <id>   (root) delete a passkey and list the acks it made
   secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
@@ -79,6 +83,14 @@ func run(args []string) int {
 	}
 	if args[0] == "setup-signer" {
 		return cmdSetupSigner(args[1:])
+	}
+	switch args[0] {
+	case "sign-passkey":
+		return cmdSignPasskey()
+	case "passkey-enroll":
+		return cmdPasskeyEnroll()
+	case "passkey":
+		return cmdPasskey(args[1:])
 	}
 	cfg, err := loadConfig()
 	if err != nil {
