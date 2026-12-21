@@ -1570,13 +1570,19 @@ func TestPrePushPostsFindingsBelowThreshold(t *testing.T) {
 // startAckServer runs vouch ack-server on a free loopback port and returns its base URL.
 func (w *world) startAckServer() string {
 	w.t.Helper()
+	return w.startAckServerWith("")
+}
+
+// startAckServerWith is startAckServer with config, a config.toml body, ahead of ack_listen.
+func (w *world) startAckServerWith(config string) string {
+	w.t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	addr := l.Addr().String()
 	l.Close()
-	w.writeConfig("ack_listen = \"" + addr + "\"\n")
+	w.writeConfig("ack_listen = \"" + addr + "\"\n" + config)
 	c := exec.Command(bin, "ack-server")
 	var errb bytes.Buffer
 	c.Dir, c.Env, c.Stderr = w.checkout, w.env, &errb
@@ -1690,6 +1696,33 @@ func TestRemoteAckLetsThePushThrough(t *testing.T) {
 	want := "github.com/acme/widget review " + id + " acked with passkey ipad"
 	if !slices.Contains(discord.messages(), want) {
 		t.Fatalf("discord got %q, want %q", discord.messages(), want)
+	}
+}
+
+func TestPendingListsOnlyWhatTheGateRefuses(t *testing.T) {
+	policy := "[repos.\"github.com/acme/widget\"]\ngate_severity = \"major\"\nack_below = false\n"
+	for _, c := range []struct{ name, output, config string }{
+		{"clean", cleanReview, ""},
+		{"below threshold with ack_below false", minorFinding, policy},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.writeRules()
+			w.signer()
+			if _, errOut, code := w.vouch("", "secure"); code != 0 {
+				t.Fatalf("secure: %d %s", code, errOut)
+			}
+			w.writeConfig(c.config)
+			w.setCodexOutput(c.output)
+			w.vouch("", "review")
+			if _, errOut, code := w.vouch("", "gate"); code != 0 {
+				t.Fatalf("the gate must allow it: %d %s", code, errOut)
+			}
+			id := filepath.Base(w.reviewDirs()[0])
+			if list := httpGet(t, w.startAckServerWith(c.config)+"/"); strings.Contains(list, id) {
+				t.Fatalf("a review the gate allows is listed:\n%s", list)
+			}
+		})
 	}
 }
 

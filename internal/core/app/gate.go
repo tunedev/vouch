@@ -133,19 +133,30 @@ func acked(ctx context.Context, s GateSteps, repo review.RepoID, rv review.Revie
 	return !rv.AckedAt.IsZero()
 }
 
+// Standing is the gate's rule for rv under p before any ack: "blocking", "clean", "below-threshold", or
+// "unacked" when only an ack lets it through.
+func Standing(rv review.Review, p review.Policy) string {
+	switch {
+	case len(rv.Result.AtOrAbove(p.GateSeverity)) > 0:
+		return "blocking"
+	case len(rv.Result.Findings) == 0:
+		return "clean"
+	case !p.AckBelow:
+		return "below-threshold"
+	}
+	return "unacked"
+}
+
 func judge(rv review.Review, p review.Policy, acked bool, mode review.Mode) Decision {
-	if blocking := rv.Result.AtOrAbove(p.GateSeverity); len(blocking) > 0 {
-		return Decision{Rule: "blocking", Reason: listFindings(
+	switch rule := Standing(rv, p); {
+	case rule == "blocking":
+		blocking := rv.Result.AtOrAbove(p.GateSeverity)
+		return Decision{Rule: rule, Reason: listFindings(
 			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), p.GateSeverity), blocking) +
 			"Fix them, commit, run vouch review, then retry."}
-	}
-	if len(rv.Result.Findings) == 0 {
-		return Decision{Allow: true, Rule: "clean"}
-	}
-	if !p.AckBelow {
-		return Decision{Allow: true, Rule: "below-threshold"}
-	}
-	if acked {
+	case rule != "unacked":
+		return Decision{Allow: true, Rule: rule}
+	case acked:
 		return Decision{Allow: true, Rule: "acked"}
 	}
 	return Decision{Rule: "unacked", Reason: listFindings(

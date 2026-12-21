@@ -100,8 +100,8 @@ func activeCredentials(dir string) func() ([]string, error) {
 	}
 }
 
-// pendingAcks lists, across signed repos, the newest review of each key that has no verified ack, newest
-// first and at most maxPending.
+// pendingAcks lists, across signed repos, the newest review of each key that has no verified ack and that
+// the gate refuses, as blocking or as unacked, newest first and at most maxPending.
 func pendingAcks(cfg config.Config, st store.Store, sg signer.Signer) func(ctx context.Context) ([]ackserver.Item, error) {
 	return func(ctx context.Context) ([]ackserver.Item, error) {
 		repos, err := st.Repos()
@@ -129,7 +129,7 @@ func repoPending(ctx context.Context, cfg config.Config, st store.Store, sg sign
 	if err != nil {
 		return nil, err
 	}
-	count := blocking(cfg)
+	policy := cfg.For(repo)
 	seen := map[string]bool{}
 	var items []ackserver.Item
 	for _, m := range metas {
@@ -144,8 +144,11 @@ func repoPending(ctx context.Context, cfg config.Config, st store.Store, sg sign
 		if err != nil {
 			return nil, err
 		}
+		if standing := app.Standing(rv, policy); standing != "blocking" && standing != "unacked" {
+			continue
+		}
 		items = append(items, ackserver.Item{ID: m.ID, Repo: m.Repo.String(), Label: m.Label, Key: m.Key,
-			StartedAt: m.StartedAt, Blocking: count(rv)})
+			StartedAt: m.StartedAt, Blocking: len(rv.Result.AtOrAbove(policy.GateSeverity))})
 	}
 	return items, nil
 }
