@@ -193,19 +193,23 @@ sudo /usr/local/bin/vouch passkey add --label ipad  # open the printed link on t
 vouch secure                                        # in each repo that should require signed acks
 ```
 
-Put the same webhook URL in `~/.vouch/discord_webhook` (mode 600) so a refused signed push
-posts `https://<tailnet-name>/review/<id>` once per review. Rerun
+For the gate, create a second webhook in a different channel and put it in
+`~/.vouch/discord_webhook` (mode 600); a refused signed push posts
+`https://<tailnet-name>/review/<id>` there once per review. Never reuse the signer's webhook:
+agents can read `~/.vouch`, and a webhook URL lets them post as, rename or delete it.
+`passkey webhook` refuses the gate's URL. Rerun
 `sudo /usr/local/bin/vouch setup-signer` after upgrading: it adds the new sudoers line and
 directories. The webhook is tested before it is saved, and `passkey add` activates a passkey
 only after Discord announces it.
 
 ```
-vouch passkey list              enrolled passkeys and the acks each made
-sudo vouch passkey add --label <name> [--rp-id <host>]   enroll a device (refuses while Claude runs as you)
-sudo vouch passkey remove <id>  delete a passkey; its acks still count
-sudo vouch passkey webhook      set the signer's Discord webhook
-vouch ack-server                serve the ack page on ack_listen
-vouch install-ack-server        run it as a systemd user service
+vouch passkey list                                       enrolled passkeys and the acks each made
+sudo /usr/local/bin/vouch passkey add --label <name> [--rp-id <host>]
+                                                         enroll a device (refuses while Claude runs as you)
+sudo /usr/local/bin/vouch passkey remove <id>            delete a passkey; its acks still count
+sudo /usr/local/bin/vouch passkey webhook                set the signer's Discord webhook
+vouch ack-server                                         serve the ack page on ack_listen
+vouch install-ack-server                                 run it as a systemd user service
 ```
 
 `ack_listen` (global `config.toml`, default `127.0.0.1:8475`) must be a loopback `host:port`.
@@ -230,7 +234,7 @@ password at the laptop and is announced on Discord by root, so it is visible, no
 ~/.vouch/notified/<id>                               marker: that review's link was sent
 /var/lib/vouch/passkeys/                             enrolled passkeys; pending/ holds enrollment tokens
 /var/lib/vouch/discord_webhook                       the signer's webhook (root-set)
-/var/lib/vouch/rp.json                               rp_id and origin for passkeys
+/var/lib/vouch/passkeys/rp.json                      rp_id and origin for passkeys
 ~/.vouch/failed/<key>                                a failed background review; holds its log path
 ~/.vouch/logs/<key>.log                              raw output of a background review
 ```

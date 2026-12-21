@@ -233,6 +233,22 @@ func TestPasskeyWebhookNeedsConfirmation(t *testing.T) {
 	}
 }
 
+func TestPasskeyWebhookRefusesTheGateWebhook(t *testing.T) {
+	w := newWorld(t)
+	dir := w.signer()
+	d := newDiscord(t, http.StatusNoContent)
+	os.MkdirAll(w.home, 0o755)
+	os.WriteFile(filepath.Join(w.home, "discord_webhook"), []byte(d.url+"\n"), 0o600)
+	w.terminal(d.url + "\ny\n")
+	_, errOut, code := w.vouch("", "passkey", "webhook")
+	if code != 1 || !strings.Contains(errOut, "create a separate webhook") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if w.exists(filepath.Join(dir, "discord_webhook")) || len(d.messages()) != 0 {
+		t.Fatalf("the gate's webhook was used for the signer: %q", d.messages())
+	}
+}
+
 func TestPasskeyWebhookReadsTheTerminalNotStdin(t *testing.T) {
 	w := newWorld(t)
 	dir := w.signer()

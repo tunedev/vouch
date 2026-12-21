@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mdp/qrterminal/v4"
 	"github.com/tunedev/vouch/internal/adapters/outbound/signer"
+	"github.com/tunedev/vouch/internal/config"
 	"github.com/tunedev/vouch/internal/core/review"
 	runner "github.com/tunedev/vouch/internal/run"
 )
@@ -67,7 +69,8 @@ func cmdPasskey(args []string) int {
 	s := signer.FromEnv(os.Getenv, 0)
 	switch {
 	case len(args) == 1 && args[0] == "webhook":
-		return rootOnly(s.Dir, "webhook", true, func(term io.Reader) int { return passkeyWebhook(s.Dir, term) })
+		gate := gateWebhook()
+		return rootOnly(s.Dir, "webhook", true, func(term io.Reader) int { return passkeyWebhook(s.Dir, gate, term) })
 	case len(args) >= 1 && args[0] == "add":
 		return rootOnly(s.Dir, "add", true, func(term io.Reader) int { return passkeyAdd(s, args[1:], term) })
 	case len(args) == 1 && args[0] == "list":
@@ -152,13 +155,36 @@ func agentName(proc string) string {
 	return ""
 }
 
-// passkeyWebhook makes a webhook URL typed at the terminal the signer's, once its test message arrived.
-func passkeyWebhook(dir string, term io.Reader) int {
+// gateWebhook is the gate's webhook URL in the invoking person's vouch home: VOUCH_HOME, else SUDO_USER's
+// ~/.vouch, else the current user's. It is "" when that file cannot be read.
+func gateWebhook() string {
+	home := os.Getenv("VOUCH_HOME")
+	if person := os.Getenv("SUDO_USER"); home == "" && person != "" {
+		if u, err := user.Lookup(person); err == nil {
+			home = filepath.Join(u.HomeDir, ".vouch")
+		}
+	}
+	if home == "" {
+		home, _ = config.Home(os.Getenv)
+	}
+	b, err := os.ReadFile(filepath.Join(home, "discord_webhook"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// passkeyWebhook makes a webhook URL typed at the terminal the signer's, once its test message arrived. It
+// refuses gate, the gate's webhook, which the person's processes can read.
+func passkeyWebhook(dir, gate string, term io.Reader) int {
 	in := bufio.NewReader(term)
 	fmt.Print("Discord webhook URL for the signer's announcements: ")
 	url, err := readLine(in)
 	if err != nil {
 		return fail(err)
+	}
+	if gate != "" && url == gate {
+		return fail(errors.New("that is the gate's webhook in ~/.vouch/discord_webhook, which agents can read: create a separate webhook in another channel for the signer"))
 	}
 	if err := signer.TryWebhook(context.Background(), url); err != nil {
 		return fail(err)
