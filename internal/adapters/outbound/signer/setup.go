@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tunedev/vouch/internal/run"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -45,10 +47,16 @@ func Setup(ctx context.Context, person, self string, rotate bool, now time.Time)
 	if err := rootOwned(filepath.Dir(self)); err != nil {
 		return "", err
 	}
+	if err := ensureUser(ctx); err != nil {
+		return "", err
+	}
+	dir, err := ensureDirs()
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
 	steps := []func() error{
-		func() error { return ensureUser(ctx) },
-		func() error { return ensureDirs() },
-		func() error { return ensureKey(ctx, rotate, now) },
+		func() error { return ensureKey(ctx, dir, rotate, now) },
 		func() error { return installBin(self) },
 		func() error { return installSudoers(ctx, person) },
 	}
@@ -57,11 +65,7 @@ func Setup(ctx context.Context, person, self string, rotate bool, now time.Time)
 			return "", err
 		}
 	}
-	pubPath := filepath.Join(DefaultDir, "signing_key.pub")
-	if err := os.Chmod(pubPath, 0o644); err != nil {
-		return "", err
-	}
-	pub, err := os.ReadFile(pubPath)
+	pub, err := readPub(dir)
 	if err != nil {
 		return "", err
 	}
@@ -145,22 +149,29 @@ func signerIDs() (int, int, error) {
 	return uid, gid, err
 }
 
-// ensureDirs creates the signer's directories, owned by the signer identity. Each directory below
-// DefaultDir is reached from its parent's descriptor without following a symlink, since the signer
-// identity can write in those parents.
-func ensureDirs() error {
+// ensureDirs creates the signer's directories, owned by the signer identity, and returns DefaultDir open.
+// Each directory below DefaultDir is reached from its parent's descriptor without following a symlink,
+// since the signer identity can write in those parents.
+func ensureDirs() (*os.File, error) {
 	uid, gid, err := signerIDs()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(DefaultDir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	root, err := os.Open(DefaultDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer root.Close()
+	if err := ensureSubdirs(root, uid, gid); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func ensureSubdirs(root *os.File, uid, gid int) error {
 	if err := ownDir(root, 0o755, uid, gid); err != nil {
 		return err
 	}
@@ -223,33 +234,88 @@ func DropToSigner() error {
 	return syscall.Setresuid(uid, uid, uid)
 }
 
-func ensureKey(ctx context.Context, rotate bool, now time.Time) error {
-	key := filepath.Join(DefaultDir, "signing_key")
-	if _, err := os.Stat(key); err == nil {
-		_, pubErr := os.Stat(key + ".pub")
-		if !rotate && pubErr == nil {
-			return nil
-		}
-		if pubErr == nil {
-			if err := os.Rename(key+".pub", key+".pub."+now.Format("20060102T150405")); err != nil {
-				return err
-			}
-		}
-		if err := os.Remove(key); err != nil {
-			return err
-		}
-	}
-	if _, err := run.Cmd(ctx, time.Minute, "", nil, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "vouch-ack", "-f", key); err != nil {
-		return err
-	}
-	uid, gid, err := signerIDs()
+// ensureKey makes the signing key pair in dir unless it exists; with rotate it renames the old public key
+// aside and makes a new pair. It refuses key files that are not regular files, and makes the pair as the
+// signer identity when run as root, so nothing it does follows a link the signer planted.
+func ensureKey(ctx context.Context, dir *os.File, rotate bool, now time.Time) error {
+	fd := int(dir.Fd())
+	key, err := regularAt(dir, "signing_key")
 	if err != nil {
 		return err
 	}
-	if err := os.Chown(key, uid, gid); err != nil {
-		return err
+	if key {
+		pub, err := regularAt(dir, "signing_key.pub")
+		if err != nil || (pub && !rotate) {
+			return err
+		}
+		if pub {
+			if err := syscall.Renameat(fd, "signing_key.pub", fd, "signing_key.pub."+now.Format("20060102T150405")); err != nil {
+				return err
+			}
+		}
+		if err := syscall.Unlinkat(fd, "signing_key"); err != nil {
+			return err
+		}
 	}
-	return os.Chmod(key, 0o600)
+	return keygen(ctx, filepath.Join(dir.Name(), "signing_key"))
+}
+
+// regularAt reports whether name exists in dir, failing unless it is a regular file; a symlink is not
+// followed.
+func regularAt(dir *os.File, name string) (bool, error) {
+	var st unix.Stat_t
+	err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, syscall.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("%s/%s: %w", dir.Name(), name, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return false, fmt.Errorf("%s/%s must be a regular file, not a symlink", dir.Name(), name)
+	}
+	return true, nil
+}
+
+// keygen makes an ed25519 key pair at key, as the signer identity when run as root.
+func keygen(ctx context.Context, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "vouch-ack", "-f", key)
+	if os.Geteuid() == 0 {
+		uid, gid, err := signerIDs()
+		if err != nil {
+			return err
+		}
+		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}}
+	}
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("ssh-keygen -f %s: %w: %s", key, err, out)
+	}
+	return nil
+}
+
+// readPub reads signing_key.pub in dir and makes it world-readable, through a descriptor that refuses a
+// symlink, a hard link and anything but a regular file.
+func readPub(dir *os.File) ([]byte, error) {
+	name := filepath.Join(dir.Name(), "signing_key.pub")
+	fd, err := syscall.Openat(int(dir.Fd()), "signing_key.pub", syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be a regular file, not a symlink: %w", name, err)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Nlink != 1 {
+		return nil, fmt.Errorf("%s must be a regular file with one link", name)
+	}
+	if err := f.Chmod(0o644); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
 }
 
 func installBin(self string) error {

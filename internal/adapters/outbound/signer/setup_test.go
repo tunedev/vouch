@@ -105,3 +105,49 @@ func TestEnsureChildDirRefusesASymlink(t *testing.T) {
 		t.Fatalf("acks: %v %v", fi, err)
 	}
 }
+
+func TestKeyFilesRefuseASymlink(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "shadow")
+	os.WriteFile(secret, []byte("root:secret\n"), 0o600)
+	for _, name := range []string{"signing_key", "signing_key.pub"} {
+		dir := t.TempDir()
+		if name == "signing_key.pub" {
+			os.WriteFile(filepath.Join(dir, "signing_key"), []byte("key"), 0o600)
+		}
+		os.Symlink(secret, filepath.Join(dir, name))
+		root, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := ensureKey(context.Background(), root, false, time.Now()); err == nil {
+			t.Errorf("ensureKey accepted a symlinked %s", name)
+		}
+		if pub, err := readPub(root); err == nil {
+			t.Errorf("readPub followed a symlinked %s: %q", name, pub)
+		}
+		fi, _ := os.Stat(secret)
+		if b, _ := os.ReadFile(secret); string(b) != "root:secret\n" || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("the symlink target was changed through %s: %q %v", name, b, fi.Mode())
+		}
+	}
+}
+
+func TestEnsureKeyMakesAKeyPairReadPubReads(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := ensureKey(context.Background(), root, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := readPub(root)
+	if err != nil || !strings.HasPrefix(string(pub), "ssh-ed25519 ") {
+		t.Fatalf("public key %q, %v", pub, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "signing_key")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("private key %v %v", fi, err)
+	}
+}
