@@ -72,7 +72,8 @@ func ackLink(cfg config.Config, id string) string {
 	return "https://" + rp.ID + "/review/" + id
 }
 
-// branchOf is the pushed branch whose sha is rv's head, else the first pushed branch, else the one checked out in dir.
+// branchOf is the pushed branch whose sha is rv's head, else the first pushed branch, else the one checked out in dir,
+// or "(detached)" on a detached HEAD.
 func branchOf(ctx context.Context, cfg config.Config, dir string, rv review.Review, pushed []githooks.Pushed) string {
 	for _, p := range pushed {
 		if p.SHA == rv.Meta.HeadSHA {
@@ -86,5 +87,8 @@ func branchOf(ctx context.Context, cfg config.Config, dir string, rv review.Revi
 	if err != nil {
 		return "(unknown)"
 	}
-	return strings.TrimSpace(string(out))
+	if branch := strings.TrimSpace(string(out)); branch != "" {
+		return branch
+	}
+	return "(detached)"
 }

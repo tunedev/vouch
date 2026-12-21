@@ -1822,6 +1822,17 @@ func TestGateNamesThePushedBranch(t *testing.T) {
 	}
 }
 
+func TestGateNamesADetachedHead(t *testing.T) {
+	w, d := signedWorld(t, 204, false)
+	w.git(w.checkout, "checkout", "-q", "--detach")
+	if _, _, code := w.vouch("", "gate"); code != 2 {
+		t.Fatal("must refuse")
+	}
+	if got := d.messages(); len(got) != 1 || !strings.HasPrefix(got[0], "acme/widget (detached): review ") {
+		t.Fatalf("messages %q", got)
+	}
+}
+
 func TestGateWithoutWebhookStaysQuiet(t *testing.T) {
 	w, d := signedWorld(t, 204, true)
 	os.Remove(filepath.Join(w.home, "discord_webhook"))
