@@ -355,7 +355,7 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 	cwd, _ := os.Getwd()
 	steps := ackSteps(cfg)
 	steps.Show = printFindings
-	rv, err := app.Ack(ctx, steps, cwd, id)
+	rv, err := app.Ack(ctx, steps, cwd, id, nil)
 	if err != nil {
 		return fail(err)
 	}

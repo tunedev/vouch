@@ -193,3 +193,13 @@ func TestFromEnvPasskeyCmd(t *testing.T) {
 		t.Fatalf("VOUCH_SIGNER_CMD sets both: %q %q", s.Cmd, s.PasskeyCmd)
 	}
 }
+
+func TestSignPasskeyExplainsAMissingSudoersLine(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-sign")
+	os.WriteFile(script, []byte("#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"), 0o755)
+	s := Signer{PasskeyCmd: []string{script}, Timeout: time.Minute}
+	err := s.SignPasskey(json.RawMessage(`{}`))(context.Background(), review.NewAckStatement(meta(), time.Now()))
+	if err == nil || !strings.Contains(err.Error(), "the passkey signer is not set up: run: sudo /usr/local/bin/vouch setup-signer") {
+		t.Fatalf("err = %v", err)
+	}
+}

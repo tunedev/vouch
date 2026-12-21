@@ -86,6 +86,27 @@ func (s Signer) Sign(ctx context.Context, st review.AckStatement) error {
 	return err
 }
 
+// SignPasskey returns a Sign step that has the passkey signer verify assertion over the statement and sign it.
+func (s Signer) SignPasskey(assertion json.RawMessage) func(ctx context.Context, st review.AckStatement) error {
+	return func(ctx context.Context, st review.AckStatement) error {
+		if err := st.Validate(); err != nil {
+			return err
+		}
+		if len(s.PasskeyCmd) == 0 {
+			return errors.New("no signer command configured")
+		}
+		b, _ := json.Marshal(struct {
+			Statement review.AckStatement `json:"statement"`
+			Assertion json.RawMessage     `json:"assertion"`
+		}{st, assertion})
+		_, err := run.Cmd(ctx, s.Timeout, "", bytes.NewReader(b), s.PasskeyCmd[0], append(s.PasskeyCmd[1:], "sign-passkey")...)
+		if err != nil && strings.Contains(err.Error(), "a password is required") {
+			return errors.New("the passkey signer is not set up: run: sudo /usr/local/bin/vouch setup-signer")
+		}
+		return err
+	}
+}
+
 // Verified reports whether dir/acks holds a statement for m's review and key, signed by the signer's key.
 func (s Signer) Verified(ctx context.Context, m review.Meta) bool {
 	base := filepath.Join(s.Dir, "acks", m.ID)

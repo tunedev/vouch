@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -25,16 +26,20 @@ type AckSteps struct {
 
 // Ack records that a person has seen the findings of review id, or of the review for dir's HEAD when id is empty.
 // It shows the review before acting on it. A standard repo records ack.json; a signed repo refuses findings
-// at or above the repo's gate severity and has the signer sign.
-func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
+// at or above the repo's gate severity and has the signer sign. A posted statement, which only a signed repo
+// accepts, must be the statement for this review and is signed unchanged.
+func Ack(ctx context.Context, s AckSteps, dir, id string, posted *review.AckStatement) (review.Review, error) {
 	rv, err := ackTarget(ctx, s, dir, id)
 	if err != nil {
 		return rv, err
 	}
 	s.Show(rv)
 	mode := s.Mode(rv.Meta.Repo)
+	if posted != nil && mode != review.Signed {
+		return rv, errors.New("passkey acks are for signed repos")
+	}
 	if mode == review.Signed {
-		err = sign(ctx, s, rv)
+		err = sign(ctx, s, rv, posted)
 	} else {
 		err = s.Ack(rv.Meta.ID, s.Now())
 	}
@@ -45,12 +50,18 @@ func Ack(ctx context.Context, s AckSteps, dir, id string) (review.Review, error)
 	return rv, nil
 }
 
-func sign(ctx context.Context, s AckSteps, rv review.Review) error {
+func sign(ctx context.Context, s AckSteps, rv review.Review, posted *review.AckStatement) error {
 	min := s.Policy(rv.Meta.Repo).GateSeverity
 	if blocking := rv.Result.AtOrAbove(min); len(blocking) > 0 {
 		return fmt.Errorf("review %s has %d finding(s) at %s or above: fix them before acking", rv.Meta.ID, len(blocking), min)
 	}
-	return s.Sign(ctx, review.NewAckStatement(rv.Meta, s.Now()))
+	if posted == nil {
+		return s.Sign(ctx, review.NewAckStatement(rv.Meta, s.Now()))
+	}
+	if *posted != review.NewAckStatement(rv.Meta, posted.SignedAt) {
+		return fmt.Errorf("the statement is not for review %s: reload the page and ack again", rv.Meta.ID)
+	}
+	return s.Sign(ctx, *posted)
 }
 
 func ackTarget(ctx context.Context, s AckSteps, dir, id string) (review.Review, error) {
