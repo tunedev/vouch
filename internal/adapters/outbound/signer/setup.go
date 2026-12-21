@@ -145,33 +145,82 @@ func signerIDs() (int, int, error) {
 	return uid, gid, err
 }
 
-// ensureDirs creates the signer's directories, owned by the signer identity.
+// ensureDirs creates the signer's directories, owned by the signer identity. Each directory below
+// DefaultDir is reached from its parent's descriptor without following a symlink, since the signer
+// identity can write in those parents.
 func ensureDirs() error {
 	uid, gid, err := signerIDs()
 	if err != nil {
 		return err
 	}
-	dirs := []struct {
-		path string
-		mode os.FileMode
-	}{
-		{DefaultDir, 0o755},
-		{filepath.Join(DefaultDir, "acks"), 0o755},
-		{passkeysDir(DefaultDir), 0o755},
-		{pendingDir(DefaultDir), 0o700},
+	if err := os.MkdirAll(DefaultDir, 0o755); err != nil {
+		return err
 	}
-	for _, d := range dirs {
-		if err := os.MkdirAll(d.path, d.mode); err != nil {
-			return err
-		}
-		if err := os.Chown(d.path, uid, gid); err != nil {
-			return err
-		}
-		if err := os.Chmod(d.path, d.mode); err != nil {
-			return err
-		}
+	root, err := os.Open(DefaultDir)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer root.Close()
+	if err := ownDir(root, 0o755, uid, gid); err != nil {
+		return err
+	}
+	acks, err := ensureChildDir(root, "acks", 0o755, uid, gid)
+	if err != nil {
+		return err
+	}
+	acks.Close()
+	passkeys, err := ensureChildDir(root, "passkeys", 0o755, uid, gid)
+	if err != nil {
+		return err
+	}
+	defer passkeys.Close()
+	pending, err := ensureChildDir(passkeys, "pending", 0o700, uid, gid)
+	if err != nil {
+		return err
+	}
+	return pending.Close()
+}
+
+// ensureChildDir creates directory name in parent if missing, refusing a symlink, and sets its mode and
+// owner through its descriptor, which it returns.
+func ensureChildDir(parent *os.File, name string, mode os.FileMode, uid, gid int) (*os.File, error) {
+	pfd := int(parent.Fd())
+	if err := syscall.Mkdirat(pfd, name, uint32(mode)); err != nil && !errors.Is(err, syscall.EEXIST) {
+		return nil, fmt.Errorf("%s/%s: %w", parent.Name(), name, err)
+	}
+	fd, err := syscall.Openat(pfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s/%s must be a directory, not a symlink: %w", parent.Name(), name, err)
+	}
+	f := os.NewFile(uintptr(fd), filepath.Join(parent.Name(), name))
+	if err := ownDir(f, mode, uid, gid); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func ownDir(f *os.File, mode os.FileMode, uid, gid int) error {
+	if err := f.Chown(uid, gid); err != nil {
+		return err
+	}
+	return f.Chmod(mode)
+}
+
+// DropToSigner makes the process the signer identity for good, so that what it writes in the signer dir
+// is the signer's and it follows no link the signer planted with more rights than the signer has.
+func DropToSigner() error {
+	uid, gid, err := signerIDs()
+	if err != nil {
+		return err
+	}
+	if err := syscall.Setgroups([]int{gid}); err != nil {
+		return err
+	}
+	if err := syscall.Setresgid(gid, gid, gid); err != nil {
+		return err
+	}
+	return syscall.Setresuid(uid, uid, uid)
 }
 
 func ensureKey(ctx context.Context, rotate bool, now time.Time) error {

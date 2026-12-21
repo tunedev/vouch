@@ -67,23 +67,24 @@ func cmdPasskey(args []string) int {
 	s := signer.FromEnv(os.Getenv, 0)
 	switch {
 	case len(args) == 1 && args[0] == "webhook":
-		return rootOnly(s.Dir, "webhook", func() int { return passkeyWebhook(s.Dir) })
+		return rootOnly(s.Dir, "webhook", true, func(term io.Reader) int { return passkeyWebhook(s.Dir, term) })
 	case len(args) >= 1 && args[0] == "add":
-		return rootOnly(s.Dir, "add", func() int { return passkeyAdd(s, args[1:]) })
+		return rootOnly(s.Dir, "add", true, func(term io.Reader) int { return passkeyAdd(s, args[1:], term) })
 	case len(args) == 1 && args[0] == "list":
 		return passkeyList(s.Dir)
 	case len(args) == 2 && args[0] == "remove":
-		return rootOnly(s.Dir, "remove", func() int { return passkeyRemove(s.Dir, args[1]) })
+		return rootOnly(s.Dir, "remove", false, func(io.Reader) int { return passkeyRemove(s.Dir, args[1]) })
 	}
 	fmt.Fprintln(os.Stderr, passkeyUsage)
 	return 2
 }
 
-// rootOnly runs cmd against the production signer dir only as root through sudo, with no agent process of
-// the invoking user running. Against any other dir it runs cmd as is.
-func rootOnly(dir, name string, cmd func() int) int {
+// rootOnly runs cmd, with the person's terminal when tty is set. Against the production signer dir it runs only as root
+// through sudo, with no agent process of the invoking user running, and runs cmd as the signer identity.
+// Against any other dir it runs cmd as is, with VOUCH_TTY naming the terminal.
+func rootOnly(dir, name string, tty bool, cmd func(term io.Reader) int) int {
 	if dir != signer.DefaultDir {
-		return cmd()
+		return withTerminal(tty, os.Getenv("VOUCH_TTY"), cmd)
 	}
 	uid, err := strconv.Atoi(os.Getenv("SUDO_UID"))
 	if os.Geteuid() != 0 || err != nil {
@@ -92,7 +93,26 @@ func rootOnly(dir, name string, cmd func() int) int {
 	if agents := agentProcesses(uid); len(agents) > 0 {
 		return fail(fmt.Errorf("stop these, then rerun: %s", strings.Join(agents, ", ")))
 	}
-	return cmd()
+	return withTerminal(tty, "/dev/tty", func(term io.Reader) int {
+		if err := signer.DropToSigner(); err != nil {
+			return fail(err)
+		}
+		return cmd(term)
+	})
+}
+
+// withTerminal runs cmd reading from the terminal at path when tty is set, never stdin, which a pipe or
+// file can supply; without tty cmd gets no reader.
+func withTerminal(tty bool, path string, cmd func(term io.Reader) int) int {
+	if !tty {
+		return cmd(nil)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fail(fmt.Errorf("vouch passkey needs a terminal: %w", err))
+	}
+	defer f.Close()
+	return cmd(f)
 }
 
 // agentProcesses names the processes of uid that are Claude Code, foundry work or vouch review.
@@ -133,8 +153,8 @@ func agentName(proc string) string {
 }
 
 // passkeyWebhook makes a webhook URL typed at the terminal the signer's, once its test message arrived.
-func passkeyWebhook(dir string) int {
-	in := bufio.NewReader(os.Stdin)
+func passkeyWebhook(dir string, term io.Reader) int {
+	in := bufio.NewReader(term)
 	fmt.Print("Discord webhook URL for the signer's announcements: ")
 	url, err := readLine(in)
 	if err != nil {
@@ -163,7 +183,7 @@ func readLine(in *bufio.Reader) (string, error) {
 }
 
 // passkeyAdd enrolls a passkey through a one-time link and activates it once its enrollment is announced.
-func passkeyAdd(s signer.Signer, args []string) int {
+func passkeyAdd(s signer.Signer, args []string, term io.Reader) int {
 	fs := flag.NewFlagSet("passkey add", flag.ContinueOnError)
 	label := fs.String("label", "", "name of the device holding the passkey")
 	rpID := fs.String("rp-id", "", "relying party host on first use; default: this machine's Tailscale name")
@@ -192,7 +212,7 @@ func passkeyAdd(s signer.Signer, args []string) int {
 	fmt.Println(link)
 	qrterminal.GenerateHalfBlock(link, qrterminal.L, os.Stdout)
 	fmt.Println("Press Enter once the device says the passkey was saved; the link expires in 10 minutes.")
-	if err := awaitEnter(now.Add(signer.EnrollWindow)); err != nil {
+	if err := awaitEnter(term, now.Add(signer.EnrollWindow)); err != nil {
 		return fail(err)
 	}
 	return activateEnrolled(ctx, s.Dir, token)
@@ -240,11 +260,11 @@ func tailscaleName(ctx context.Context) (string, error) {
 	return name, nil
 }
 
-// awaitEnter waits for a line on stdin until deadline. The reading goroutine ends with the process.
-func awaitEnter(deadline time.Time) error {
+// awaitEnter waits for a line on term until deadline. The reading goroutine ends with the process.
+func awaitEnter(term io.Reader, deadline time.Time) error {
 	line := make(chan error, 1)
 	go func() {
-		_, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		_, err := bufio.NewReader(term).ReadString('\n')
 		line <- err
 	}()
 	select {

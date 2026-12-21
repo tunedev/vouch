@@ -45,7 +45,7 @@ func TryWebhook(ctx context.Context, url string) error {
 	return discord.Post(ctx, url, "vouch: test message from the ack signer", postTimeout)
 }
 
-// WriteSignerWebhook makes url the signer's webhook, readable only by the signer dir's owner.
+// WriteSignerWebhook makes url the signer's webhook, readable only by its writer.
 func WriteSignerWebhook(dir, url string) error {
-	return writeOwned(webhookPath(dir), []byte(url+"\n"), 0o600)
+	return writeMode(webhookPath(dir), []byte(url+"\n"), 0o600)
 }

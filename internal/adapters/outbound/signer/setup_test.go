@@ -83,3 +83,25 @@ func TestWriteModeReplacesTheFileWhole(t *testing.T) {
 		t.Fatalf("temp files left: %v", entries)
 	}
 }
+
+func TestEnsureChildDirRefusesASymlink(t *testing.T) {
+	dir := t.TempDir()
+	os.Symlink(t.TempDir(), filepath.Join(dir, "passkeys"))
+	parent, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	if f, err := ensureChildDir(parent, "passkeys", 0o700, os.Getuid(), os.Getgid()); err == nil {
+		f.Close()
+		t.Fatal("a symlinked directory was accepted")
+	}
+	f, err := ensureChildDir(parent, "acks", 0o700, os.Getuid(), os.Getgid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if fi, err := os.Lstat(filepath.Join(dir, "acks")); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("acks: %v %v", fi, err)
+	}
+}

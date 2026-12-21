@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,10 +108,37 @@ func (d device) assertBody(st review.AckStatement, counter uint32) string {
 	return string(body)
 }
 
+// terminal makes a file holding input the world's terminal.
+func (w *world) terminal(input string) {
+	w.t.Helper()
+	path := filepath.Join(w.t.TempDir(), "tty")
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	w.env = append(w.env, "VOUCH_TTY="+path)
+}
+
+// liveTerminal makes a fifo the world's terminal and returns its write end, opened read-write so that
+// neither side blocks on open.
+func (w *world) liveTerminal() *os.File {
+	w.t.Helper()
+	path := filepath.Join(w.t.TempDir(), "tty")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { f.Close() })
+	w.env = append(w.env, "VOUCH_TTY="+path)
+	return f
+}
+
 // adding is a running passkey add whose enrollment link has been printed.
 type adding struct {
 	cmd    *exec.Cmd
-	stdin  io.WriteCloser
+	tty    *os.File
 	stdout *bufio.Reader
 	stderr *bytes.Buffer
 	token  string
@@ -118,11 +146,11 @@ type adding struct {
 
 func (w *world) startAdd(args ...string) *adding {
 	w.t.Helper()
+	tty := w.liveTerminal()
 	c := exec.Command(bin, append([]string{"passkey", "add"}, args...)...)
 	c.Dir, c.Env = w.checkout, w.env
-	stdin, _ := c.StdinPipe()
 	pipe, _ := c.StdoutPipe()
-	a := &adding{cmd: c, stdin: stdin, stdout: bufio.NewReader(pipe), stderr: &bytes.Buffer{}}
+	a := &adding{cmd: c, tty: tty, stdout: bufio.NewReader(pipe), stderr: &bytes.Buffer{}}
 	c.Stderr = a.stderr
 	if err := c.Start(); err != nil {
 		w.t.Fatal(err)
@@ -140,10 +168,10 @@ func (w *world) startAdd(args ...string) *adding {
 	}
 }
 
-// finish writes input, closes stdin and waits for passkey add to exit.
+// finish writes input to the terminal, closes it and waits for passkey add to exit.
 func (a *adding) finish(input string) (string, string, int) {
-	io.WriteString(a.stdin, input)
-	a.stdin.Close()
+	io.WriteString(a.tty, input)
+	a.tty.Close()
 	rest, _ := io.ReadAll(a.stdout)
 	err := a.cmd.Wait()
 	code := 0
@@ -181,14 +209,16 @@ func TestPasskeyWebhookNeedsConfirmation(t *testing.T) {
 	w := newWorld(t)
 	dir := w.signer()
 	d := newDiscord(t, http.StatusNoContent)
-	if _, _, code := w.vouch(d.url+"\nn\n", "passkey", "webhook"); code != 1 {
+	w.terminal(d.url + "\nn\n")
+	if _, _, code := w.vouch("", "passkey", "webhook"); code != 1 {
 		t.Fatalf("declined: exit %d", code)
 	}
 	if w.exists(filepath.Join(dir, "discord_webhook")) {
 		t.Fatal("webhook saved without confirmation")
 	}
 	d2 := newDiscord(t, http.StatusNoContent)
-	if out, errOut, code := w.vouch(d2.url+"\ny\n", "passkey", "webhook"); code != 0 {
+	w.terminal(d2.url + "\ny\n")
+	if out, errOut, code := w.vouch("", "passkey", "webhook"); code != 0 {
 		t.Fatalf("confirmed: %d %s %s", code, out, errOut)
 	}
 	fi, err := os.Stat(filepath.Join(dir, "discord_webhook"))
@@ -203,9 +233,23 @@ func TestPasskeyWebhookNeedsConfirmation(t *testing.T) {
 	}
 }
 
+func TestPasskeyWebhookReadsTheTerminalNotStdin(t *testing.T) {
+	w := newWorld(t)
+	dir := w.signer()
+	d := newDiscord(t, http.StatusNoContent)
+	w.terminal("")
+	if _, _, code := w.vouch(d.url+"\ny\n", "passkey", "webhook"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if w.exists(filepath.Join(dir, "discord_webhook")) || len(d.messages()) != 0 {
+		t.Fatalf("a webhook piped on stdin was used: %q", d.messages())
+	}
+}
+
 func TestPasskeyAddWithoutSignerWebhookRefuses(t *testing.T) {
 	w := newWorld(t)
 	w.signer()
+	w.terminal("")
 	_, errOut, code := w.vouch("", "passkey", "add", "--label", "ipad", "--rp-id", "localhost")
 	if code != 1 || !strings.Contains(errOut, "sudo /usr/local/bin/vouch passkey webhook") {
 		t.Fatalf("%d %s", code, errOut)
@@ -269,6 +313,7 @@ func TestPasskeyAddOnTailscaleStripsTheTrailingDot(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.env = append(w.env, "PATH="+fake+":"+os.Getenv("PATH"))
+	w.terminal("")
 	w.vouch("", "passkey", "add", "--label", "ipad")
 	var rp struct {
 		ID     string `json:"rp_id"`

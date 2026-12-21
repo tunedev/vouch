@@ -63,7 +63,7 @@ func NewEnrollment(dir, label string, now time.Time) (string, error) {
 	rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	b, _ := json.Marshal(pending{Expires: now.Add(EnrollWindow), Label: label})
-	return token, writeOwned(pendingPath(dir, token), b, 0o600)
+	return token, writeMode(pendingPath(dir, token), b, 0o600)
 }
 
 // Enroll verifies the passkey-enroll body read from in against rp.json and the token's pending enrollment,

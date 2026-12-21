@@ -58,47 +58,17 @@ func passkeysDir(dir string) string { return filepath.Join(dir, "passkeys") }
 
 func pendingDir(dir string) string { return filepath.Join(passkeysDir(dir), "pending") }
 
-// ensureRegistry creates the registry (0755) and then its pending directory (0700), each owned like its
-// parent.
+// ensureRegistry creates the registry (0755) and its pending directory (0700).
 func ensureRegistry(dir string) error {
-	dirs := []struct {
-		path string
-		mode os.FileMode
-	}{{passkeysDir(dir), 0o755}, {pendingDir(dir), 0o700}}
-	for _, d := range dirs {
-		if err := os.MkdirAll(d.path, d.mode); err != nil {
+	for d, mode := range map[string]os.FileMode{passkeysDir(dir): 0o755, pendingDir(dir): 0o700} {
+		if err := os.MkdirAll(d, mode); err != nil {
 			return err
 		}
-		if err := os.Chmod(d.path, d.mode); err != nil {
-			return err
-		}
-		if err := ownLikeParent(d.path); err != nil {
+		if err := os.Chmod(d, mode); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// ownLikeParent gives path its directory's owner when running as root, so a file root writes in the
-// signer dir stays readable and replaceable by the signer identity. Otherwise it does nothing.
-func ownLikeParent(path string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	fi, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	st := fi.Sys().(*syscall.Stat_t)
-	return os.Chown(path, int(st.Uid), int(st.Gid))
-}
-
-// writeOwned is writeMode followed by ownLikeParent.
-func writeOwned(path string, data []byte, mode os.FileMode) error {
-	if err := writeMode(path, data, mode); err != nil {
-		return err
-	}
-	return ownLikeParent(path)
 }
 
 // WriteRP writes rp.json.
@@ -107,7 +77,7 @@ func WriteRP(dir string, rp RP) error {
 		return err
 	}
 	b, _ := json.Marshal(rp)
-	return writeOwned(filepath.Join(passkeysDir(dir), "rp.json"), b, 0o644)
+	return writeMode(filepath.Join(passkeysDir(dir), "rp.json"), b, 0o644)
 }
 
 // ReadRP reads rp.json.
@@ -149,7 +119,7 @@ func writePasskey(dir string, pk Passkey) error {
 		return err
 	}
 	b, _ := json.Marshal(pk)
-	return writeOwned(path, b, 0o644)
+	return writeMode(path, b, 0o644)
 }
 
 // Passkeys lists the registry's passkeys.
@@ -236,13 +206,8 @@ func lockRegistry(dir string) (unlock func(), err error) {
 	if err := ensureRegistry(dir); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(passkeysDir(dir), ".lock")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(passkeysDir(dir), ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
-		return nil, err
-	}
-	if err := ownLikeParent(path); err != nil {
-		f.Close()
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
