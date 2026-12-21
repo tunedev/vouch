@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -156,7 +158,8 @@ func agentName(proc string) string {
 }
 
 // gateWebhook is the gate's webhook URL in the invoking person's vouch home: VOUCH_HOME, else SUDO_USER's
-// ~/.vouch, else the current user's. It is "" when that file cannot be read.
+// ~/.vouch, else the current user's. It reads at most 4 KiB of a regular file, following no symlink, and is
+// "" when there is none.
 func gateWebhook() string {
 	home := os.Getenv("VOUCH_HOME")
 	if person := os.Getenv("SUDO_USER"); home == "" && person != "" {
@@ -167,11 +170,39 @@ func gateWebhook() string {
 	if home == "" {
 		home, _ = config.Home(os.Getenv)
 	}
-	b, err := os.ReadFile(filepath.Join(home, "discord_webhook"))
+	f, err := os.OpenFile(filepath.Join(home, "discord_webhook"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
 	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, 4<<10))
 	return strings.TrimSpace(string(b))
+}
+
+// sameWebhook reports whether two Discord webhook URLs name one webhook: the same id in their
+// /webhooks/<id>/<token> paths, whatever the host, trailing slash or query; without an id, the same string.
+func sameWebhook(a, b string) bool {
+	ida, idb := webhookID(a), webhookID(b)
+	if ida == "" || idb == "" {
+		return strings.TrimSpace(a) == strings.TrimSpace(b)
+	}
+	return ida == idb
+}
+
+// webhookID is the id in a webhook URL's /webhooks/<id>/<token> path, or "".
+func webhookID(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if i := slices.Index(parts, "webhooks"); i >= 0 && i+2 < len(parts) {
+		return parts[i+1]
+	}
+	return ""
 }
 
 // passkeyWebhook makes a webhook URL typed at the terminal the signer's, once its test message arrived. It
@@ -179,21 +210,21 @@ func gateWebhook() string {
 func passkeyWebhook(dir, gate string, term io.Reader) int {
 	in := bufio.NewReader(term)
 	fmt.Print("Discord webhook URL for the signer's announcements: ")
-	url, err := readLine(in)
+	hook, err := readLine(in)
 	if err != nil {
 		return fail(err)
 	}
-	if gate != "" && url == gate {
+	if gate != "" && sameWebhook(hook, gate) {
 		return fail(errors.New("that is the gate's webhook in ~/.vouch/discord_webhook, which agents can read: create a separate webhook in another channel for the signer"))
 	}
-	if err := signer.TryWebhook(context.Background(), url); err != nil {
+	if err := signer.TryWebhook(context.Background(), hook); err != nil {
 		return fail(err)
 	}
 	fmt.Print("Did the test message arrive in your own channel? [y/N] ")
 	if answer, _ := readLine(in); answer != "y" && answer != "yes" {
 		return fail(errors.New("webhook not saved"))
 	}
-	if err := signer.WriteSignerWebhook(dir, url); err != nil {
+	if err := signer.WriteSignerWebhook(dir, hook); err != nil {
 		return fail(err)
 	}
 	fmt.Println("vouch: signer webhook saved")

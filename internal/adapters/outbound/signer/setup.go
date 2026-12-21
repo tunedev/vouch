@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -300,8 +301,11 @@ func keygen(ctx context.Context, key string) error {
 func readPub(dir *os.File) ([]byte, error) {
 	name := filepath.Join(dir.Name(), "signing_key.pub")
 	fd, err := syscall.Openat(int(dir.Fd()), "signing_key.pub", syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("%s must be a regular file, not a symlink", name)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%s must be a regular file, not a symlink: %w", name, err)
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()

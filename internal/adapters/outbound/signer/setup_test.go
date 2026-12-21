@@ -2,6 +2,8 @@ package signer
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,5 +151,16 @@ func TestEnsureKeyMakesAKeyPairReadPubReads(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "signing_key")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("private key %v %v", fi, err)
+	}
+}
+
+func TestReadPubReportsAMissingKeyAsMissing(t *testing.T) {
+	root, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, err := readPub(root); err == nil || !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("got %v", err)
 	}
 }

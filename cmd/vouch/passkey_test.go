@@ -238,14 +238,45 @@ func TestPasskeyWebhookRefusesTheGateWebhook(t *testing.T) {
 	dir := w.signer()
 	d := newDiscord(t, http.StatusNoContent)
 	os.MkdirAll(w.home, 0o755)
-	os.WriteFile(filepath.Join(w.home, "discord_webhook"), []byte(d.url+"\n"), 0o600)
-	w.terminal(d.url + "\ny\n")
+	gate := filepath.Join(w.home, "discord_webhook")
+	os.WriteFile(gate, []byte("https://discord.com/api/webhooks/1/secret\n"), 0o600)
+	w.terminal(d.url + "/?wait=true\ny\n")
 	_, errOut, code := w.vouch("", "passkey", "webhook")
 	if code != 1 || !strings.Contains(errOut, "create a separate webhook") {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	if w.exists(filepath.Join(dir, "discord_webhook")) || len(d.messages()) != 0 {
 		t.Fatalf("the gate's webhook was used for the signer: %q", d.messages())
+	}
+	os.WriteFile(gate, []byte("https://discord.com/api/webhooks/2/other\n"), 0o600)
+	w.terminal(d.url + "\ny\n")
+	if out, errOut, code := w.vouch("", "passkey", "webhook"); code != 0 {
+		t.Fatalf("another webhook was refused: %d %s %s", code, out, errOut)
+	}
+}
+
+func TestGateWebhookReadsOnlyARegularFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("VOUCH_HOME", home)
+	target := filepath.Join(t.TempDir(), "url")
+	os.WriteFile(target, []byte("https://discord.com/api/webhooks/1/secret\n"), 0o600)
+	os.Symlink(target, filepath.Join(home, "discord_webhook"))
+	if got := gateWebhook(); got != "" {
+		t.Fatalf("a symlinked gate webhook was read: %q", got)
+	}
+	os.Remove(filepath.Join(home, "discord_webhook"))
+	if err := syscall.Mkfifo(filepath.Join(home, "discord_webhook"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 1)
+	go func() { done <- gateWebhook() }()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Fatalf("a fifo was read: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateWebhook blocked opening a fifo")
 	}
 }
 
