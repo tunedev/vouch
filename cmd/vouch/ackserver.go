@@ -60,6 +60,7 @@ func ackDeps(cfg config.Config) ackserver.Deps {
 	return ackserver.Deps{
 		Pending:   pendingAcks(cfg, st, sg),
 		Load:      st.Load,
+		Blocking:  blocking(cfg),
 		Challenge: ackserver.Challenger(st.Load, time.Now, activeCredentials(sg.Dir)),
 		Ack: func(ctx context.Context, id string, statement review.AckStatement, assertion json.RawMessage) error {
 			steps := ackSteps(cfg)
@@ -128,7 +129,7 @@ func repoPending(ctx context.Context, cfg config.Config, st store.Store, sg sign
 	if err != nil {
 		return nil, err
 	}
-	gate := cfg.For(repo).GateSeverity
+	count := blocking(cfg)
 	seen := map[string]bool{}
 	var items []ackserver.Item
 	for _, m := range metas {
@@ -144,9 +145,14 @@ func repoPending(ctx context.Context, cfg config.Config, st store.Store, sg sign
 			return nil, err
 		}
 		items = append(items, ackserver.Item{ID: m.ID, Repo: m.Repo.String(), Label: m.Label, Key: m.Key,
-			StartedAt: m.StartedAt, Blocking: len(rv.Result.AtOrAbove(gate))})
+			StartedAt: m.StartedAt, Blocking: count(rv)})
 	}
 	return items, nil
+}
+
+// blocking counts a review's findings at or above its repo's gate severity.
+func blocking(cfg config.Config) func(rv review.Review) int {
+	return func(rv review.Review) int { return len(rv.Result.AtOrAbove(cfg.For(rv.Meta.Repo).GateSeverity)) }
 }
 
 // cmdInstallAckServer writes the ack server's systemd user unit and enables and starts it.

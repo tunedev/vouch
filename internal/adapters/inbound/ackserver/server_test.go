@@ -31,10 +31,11 @@ func fakeDeps() Deps {
 			}
 			return review.Review{Meta: meta}, nil
 		},
-		Ack:    func(context.Context, string, review.AckStatement, json.RawMessage) error { return nil },
-		Enroll: func(context.Context, io.Reader) error { return nil },
-		Now:    func() time.Time { return now },
-		RPID:   func() string { return "pc.tail.ts.net" },
+		Ack:      func(context.Context, string, review.AckStatement, json.RawMessage) error { return nil },
+		Enroll:   func(context.Context, io.Reader) error { return nil },
+		Blocking: func(review.Review) int { return 0 },
+		Now:      func() time.Time { return now },
+		RPID:     func() string { return "pc.tail.ts.net" },
 	}
 }
 
@@ -165,5 +166,18 @@ func TestPageCarriesTheRPID(t *testing.T) {
 	_, body := serve(t, fakeDeps(), "GET", "/enroll", "")
 	if !strings.Contains(body, `data-rp-id="pc.tail.ts.net"`) {
 		t.Fatalf("enroll page:\n%s", body)
+	}
+}
+
+func TestABlockedReviewHasNoAckButton(t *testing.T) {
+	d := fakeDeps()
+	code, body := serve(t, d, "GET", "/review/"+meta.ID, "")
+	if code != 200 || !strings.Contains(body, `id="ack"`) {
+		t.Fatalf("a clean review needs an ack button: %d\n%s", code, body)
+	}
+	d.Blocking = func(review.Review) int { return 2 }
+	code, body = serve(t, d, "GET", "/review/"+meta.ID, "")
+	if code != 200 || strings.Contains(body, `id="ack"`) || !strings.Contains(body, "2 blocking finding(s): fix them before acking") {
+		t.Fatalf("a blocked review must show no ack button: %d\n%s", code, body)
 	}
 }

@@ -39,7 +39,11 @@ button, .button { font-size: 1em; padding: .4em 1em; }
 {{- end}}
 </ul>
 {{- end}}
+{{- if $.Blocking}}
+<p>{{$.Blocking}} blocking finding(s): fix them before acking.</p>
+{{- else}}
 <button id="ack" data-id="{{.Meta.ID}}">Ack with passkey</button>
+{{- end}}
 {{- end}}
 {{- else}}
 <h1>Waiting for an ack</h1>

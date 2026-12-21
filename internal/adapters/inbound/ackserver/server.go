@@ -38,11 +38,13 @@ type Item struct {
 }
 
 // Deps are the server's steps. Challenge returns the statement bytes for review id, their SHA-256 and the
-// active credential ids; Ack signs the posted statement with the assertion; Enroll passes an enrollment
-// body to the signer; RPID is the relying party's host, or "" before one is set up.
+// active credential ids; Blocking counts a review's findings at or above its repo's gate severity; Ack
+// signs the posted statement with the assertion; Enroll passes an enrollment body to the signer; RPID is
+// the relying party's host, or "" before one is set up.
 type Deps struct {
 	Pending   func(ctx context.Context) ([]Item, error)
 	Load      func(id string) (review.Review, error)
+	Blocking  func(rv review.Review) int
 	Challenge func(id string) (statement []byte, challenge []byte, creds []string, err error)
 	Ack       func(ctx context.Context, id string, statement review.AckStatement, assertion json.RawMessage) error
 	Enroll    func(ctx context.Context, body io.Reader) error
@@ -105,6 +107,7 @@ type view struct {
 	Ackable  []Item
 	Blocked  []Item
 	Review   *review.Review
+	Blocking int
 	Enroll   bool
 	CredAlgs string
 }
@@ -140,7 +143,7 @@ func (d Deps) review(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	d.render(w, view{Review: &rv})
+	d.render(w, view{Review: &rv, Blocking: d.Blocking(rv)})
 }
 
 type challengeResponse struct {
