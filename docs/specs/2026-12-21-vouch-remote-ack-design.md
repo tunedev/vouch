@@ -102,7 +102,9 @@ binary, like `setup-signer`):
    expires. A new credential is written inactive, and `sign-passkey` refuses inactive credentials, so
    nothing can ack during the window. On Enter, if exactly one credential arrived for the token, it prints
    the credential's id, label and AAGUID, activates it, posts `passkey <label> added to vouch` to the
-   Discord webhook if there is one, and exits 0. If none arrived it exits 1. If more than one arrived, the
+   signer's webhook, and exits 0. If none arrived it exits 1. Ending any other way (the token expires,
+   Ctrl-C, a crash) leaves the credential inactive; the next `passkey add` removes inactive credentials
+   older than 10 minutes before it starts. If more than one arrived, the
    enrollment was raced: it removes every credential for the token and exits 1 saying so. No ack exists
    to clean up, since none was active.
 
@@ -148,8 +150,8 @@ enrolled separately: Apple and Google passkeys do not sync with each other.
 6. Signs those bytes and writes the ack exactly as `sign` does, and also writes
    `acks/<review_id>.passkey.json` with the credential id, its label and the time. The published ack is
    unchanged and does not name the passkey.
-7. Posts `<repo> review <id> acked with passkey <label>` to `/var/lib/vouch/discord_webhook`, if there is
-   one, with a 10-second timeout. A failed post is reported on stderr and does not undo the ack.
+7. Posts `<repo> review <id> acked with passkey <label>` to `/var/lib/vouch/discord_webhook` with a
+   10-second timeout. A failed post is reported on stderr and does not undo the ack.
 
 Replay is harmless: an assertion re-signs only the identical statement, and only within the 10-minute
 window.
@@ -162,8 +164,8 @@ without a fresh enrollment token or an enrolled passkey's signature:
 ```
 
 The `sign` rule keeps its password. The signed-ack spec's assumption "the sudoers rule requires a password
-on every use" becomes: every sudoers rule requires a password or a passkey signature verified by the
-signer.
+on every use" becomes: every sudoers rule requires the person's password, an active passkey's signature
+verified by the signer, or an unexpired enrollment token created by root.
 
 ### `vouch ack-server`
 
@@ -206,7 +208,7 @@ https://<rp_id>/review/<id>
 `rp_id` comes from the world-readable `rp.json`; with no `rp.json` the message has no link.
 
 It records the review id under `~/.vouch/notified/` so later refusals of the same review stay quiet. With
-no webhook file, nothing is posted. A failed post is logged and never changes the gate's answer.
+no webhook file, nothing is posted. The post has a 5-second timeout; a failed post is logged and never changes the gate's answer.
 
 ### What the person sets up
 
