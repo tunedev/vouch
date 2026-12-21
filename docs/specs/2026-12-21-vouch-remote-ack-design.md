@@ -65,9 +65,11 @@ Residual:
   window can read the token, enroll a key of its own and drop the device's response; the terminal then
   reports success. Platform passkeys offer no attestation, so the signer cannot tell the two apart. This is
   accepted, like the person's browser session in the signed-ack spec, and narrowed: enrollment is rare,
-  needs the person's sudo password at the laptop, lasts at most 10 minutes, accepts one credential, refuses
-  to start while an agent runs, and every enrollment and every passkey ack is announced on Discord and
-  published on its PR (see Enrollment).
+  needs the person's sudo password at the laptop, lasts at most 10 minutes, and accepts one credential, which
+  stays inactive until the person activates it in that terminal. Every enrollment and every passkey ack is
+  announced on Discord by root or by the signer, never by code running as the person, so an agent cannot
+  suppress or relabel those messages (see Enrollment). Refusing to start while an agent runs guards against
+  mistakes; it is not a control.
 
 ## Design
 
@@ -82,7 +84,7 @@ write them. `pending/` is 0700.
   `label` and `added_at`.
 - `pending/<sha256(token)>`: an enrollment in progress, holding its expiry and label. Using it moves it to
   `pending/<sha256(token)>.used`, which names the credential it created, so a second arrival for the same
-  token can be refused and the first credential found and removed.
+  token is refused and the enrollment marked raced.
 
 ### Enrollment
 
@@ -90,24 +92,32 @@ write them. `pending/` is 0700.
 binary, like `setup-signer`):
 
 1. Requires the signer to be set up, and refuses while any process of the person's user is Claude Code
-   (`claude`), `foundry work` or `vouch review`, naming them: stop them and rerun. On first use it writes `rp.json` from `tailscale status --json`
+   (`claude`), `foundry work` or `vouch review`, naming them: stop them and rerun. This catches an agent
+   left running by mistake; a renamed or detached process passes it. It copies the person's
+   `~/.vouch/discord_webhook`, if there is one, to `/var/lib/vouch/discord_webhook` (`vouchack`, 0600), so
+   the signer can announce acks. On first use it writes `rp.json` from `tailscale status --json`
    (`Self.DNSName`, trailing dot removed) and prints it; `--rp-id` overrides.
 2. Creates 32 random bytes as the token, writes `pending/<sha256(token)>` with an expiry 10 minutes out,
    and prints `https://<rp_id>/enroll#<token>` and the same URL as a terminal QR code.
-3. Waits until the enrollment completes or expires. On completion it prints the credential's id, label and
-   AAGUID, posts `passkey <label> added to vouch` to the Discord webhook if there is one, and exits 0. If a second credential arrives for the same token it is refused, the first is
-   removed too, and the command exits 1 saying the enrollment was raced.
+3. Waits until the person presses Enter, after the device says the passkey was saved, or until the token
+   expires. A new credential is written inactive, and `sign-passkey` refuses inactive credentials, so
+   nothing can ack during the window. On Enter, if exactly one credential arrived for the token, it prints
+   the credential's id, label and AAGUID, activates it, posts `passkey <label> added to vouch` to the
+   Discord webhook if there is one, and exits 0. If none arrived it exits 1. If more than one arrived, the
+   enrollment was raced: it removes every credential for the token and exits 1 saying so. No ack exists
+   to clean up, since none was active.
 
 The device opens the URL. The page runs `navigator.credentials.create` with challenge = the token, the
 `rp_id`, `userVerification: "required"`, `residentKey: "preferred"` and attestation `none`, and posts the
 response. `vouch ack-server` passes it with the token to
 `sudo -n -u vouchack /usr/local/lib/vouch/vouch-sign passkey-enroll` on stdin. The signer:
 
-- refuses unless `pending/<sha256(token)>` exists and has not expired; on a `.used` record it removes the
-  credential that record names and refuses;
+- refuses unless `pending/<sha256(token)>` exists and has not expired; on a `.used` record it marks the
+  token raced, which `passkey add` reads, and refuses;
 - verifies the response with go-webauthn's `CreateCredential` against `rp.json`, the token as the
   session challenge, and user verification required;
-- writes `<credential-id>.json` with the label from the pending file, and moves the pending file to `.used`.
+- writes `<credential-id>.json` with the label from the pending file and `active: false`, and moves the
+  pending file to `.used`.
 
 `vouch passkey list` reads the registry directly (labels, ids, `added_at`, and the acks each credential
 made, from `acks/*.passkey.json`). `sudo /usr/local/bin/vouch passkey remove <id>` deletes a credential and
@@ -120,17 +130,21 @@ enrolled separately: Apple and Google passkeys do not sync with each other.
 `sudo -n -u vouchack /usr/local/lib/vouch/vouch-sign sign-passkey` reads
 `{"statement": <AckStatement JSON>, "assertion": <PublicKeyCredential JSON>}` on stdin. It:
 
-1. Runs `AckStatement.Validate`, as `sign` does.
+1. Decodes the statement into `review.AckStatement` with unknown fields refused, runs `Validate` as `sign`
+   does, and re-encodes it with `json.Marshal`. Those re-encoded bytes are the statement from here on:
+   hashed for the challenge, signed and written.
 2. Requires `signed_at` within the last 10 minutes and at most 1 minute in the future.
-3. Sets the challenge to SHA-256 over the statement's bytes exactly as received.
+3. Sets the challenge to SHA-256 over the re-encoded statement bytes.
 4. Verifies with go-webauthn's `ValidateLogin`: a `SessionData` with that challenge, `rp_id` from
    `rp.json`, `UserVerification: required`, and every enrolled credential allowed. The origin must equal
    `rp.json`'s `origin`, and the UP and UV flags must be set.
 5. Saves the credential's updated sign count. A count that goes backwards is refused unless both counts are
    0, since synced passkeys report 0.
-6. Signs and writes the ack exactly as `sign` does, and also writes `acks/<review_id>.passkey.json` with the
-   credential id, its label and the time. The ack published on the PR names the passkey's label, and
-   `ack-server` posts `<repo> review <id> acked with passkey <label>` to Discord.
+6. Signs those bytes and writes the ack exactly as `sign` does, and also writes
+   `acks/<review_id>.passkey.json` with the credential id, its label and the time. The published ack is
+   unchanged and does not name the passkey.
+7. Posts `<repo> review <id> acked with passkey <label>` to `/var/lib/vouch/discord_webhook`, if there is
+   one, with a 10-second timeout. A failed post is reported on stderr and does not undo the ack.
 
 Replay is harmless: an assertion re-signs only the identical statement, and only within the 10-minute
 window.
@@ -158,13 +172,15 @@ A user-level process (`vouch ack-server`, with a systemd user unit installed by
   ack button.
 - `GET /review/<id>`: the review as `vouch ack` shows it (findings, observations), plus the statement's
   repo, branch key and trees.
-- `POST /review/<id>/challenge`: builds the statement with `NewAckStatement(meta, now)` and returns it with
-  its challenge (SHA-256 of the statement bytes) and the enrolled credential ids, read from the registry.
+- `POST /review/<id>/challenge`: builds the statement with `NewAckStatement(meta, now)`, encodes it with
+  `json.Marshal` (the same encoding the signer re-creates), and returns those bytes with their SHA-256 as
+  the challenge and the active credential ids, read from the registry.
 - The page runs `navigator.credentials.get` with that challenge, `userVerification: "required"`, and posts
   the assertion with the statement to `POST /review/<id>/ack`.
-- `POST /review/<id>/ack` runs the existing `app.Ack` use case for that review, with `Sign` calling
-  `vouch-sign sign-passkey` in place of the sudo prompt, then publishes the ack to the PR as `vouch ack`
-  does. The page shows the result, or the signer's error.
+- `POST /review/<id>/ack` runs `app.Ack` for that review with the posted statement. `app.Ack` gains an
+  optional statement: when given, `sign` checks it equals `NewAckStatement(rv.Meta, st.SignedAt)` and passes
+  it to `Sign` unchanged, instead of building one with `Now`. `Sign` calls `vouch-sign sign-passkey` in
+  place of the sudo prompt. Then the ack is published to the PR as `vouch ack` does. The page shows the result, or the signer's error.
 - `GET /enroll` and `POST /enroll`: the enrollment page above.
 
 The page is plain HTML and a small script, with no third-party assets. Anyone on the tailnet can read
@@ -212,5 +228,9 @@ The README gets these steps.
 
 - The page's layout and wording, the QR code library, and the port default.
 - How `ack-server` finds a review's branch and PR, reusing what `vouch post` and `vouch ack` already do.
+- A flock on the registry while `sign-passkey` updates a sign count, so two acks at once never see a false
+  "count went backwards".
+- `setup-signer` and `vouch doctor` check for the passkey sudoers line, not just the file, so an install
+  from before this change is updated or reported.
 - Test seams: the signer's passkey checks take a clock and a registry directory; end-to-end tests use a
   software authenticator (for example `descope/virtualwebauthn`) to make real assertions.
