@@ -232,6 +232,7 @@ password at the laptop and is announced on Discord by root, so it is visible, no
 ~/.vouch/running/<host>__<owner>__<repo>.repo.lock   flock held while any review of the repo runs
 ~/.vouch/discord_webhook                             webhook for "needs your ack" links (mode 600)
 ~/.vouch/notified/<id>                               marker: that review's link was sent
+~/.config/systemd/user/vouch-ack-server.service      the ack server's unit, written by vouch install-ack-server
 /var/lib/vouch/passkeys/                             enrolled passkeys; pending/ holds enrollment tokens
 /var/lib/vouch/discord_webhook                       the signer's webhook (root-set)
 /var/lib/vouch/passkeys/rp.json                      rp_id and origin for passkeys

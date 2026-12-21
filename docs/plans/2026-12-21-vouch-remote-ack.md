@@ -35,7 +35,7 @@
 1. Clock skew between the laptop and `signed_at`: the ack-server and signer share one clock, so a statement built at `/challenge` and acked 9 minutes later must pass, at 11 minutes must fail with a message saying to reload the page.
 2. Time precision in re-encoding: `NewAckStatement` uses `at.UTC()` with nanoseconds; the bytes the ack-server hashes and the bytes the signer re-encodes must match exactly. Test with a time that has nanoseconds.
 3. `Self.DNSName` from `tailscale status --json` ends with a dot; `rp.json` must not.
-4. Two acks at once with a counter-bearing credential must both succeed (flock), not refuse one as "count went backwards".
+4. Two acks at once with a counter-bearing credential serialize on the registry flock: the higher count always signs, and the lower one signs only if it takes the lock first; taking it second, it is refused as "count went backwards".
 5. A missing sudoers line makes `sudo -n` print "a password is required"; the page must show the setup-signer hint, not the raw sudo text.
 
 ---
@@ -95,7 +95,7 @@
   - `TestPasskeyAckRefusesAStaleStatement`: `signed_at` = now-11m refused; now-9m passes; now+2m refused (Review Focus 1).
   - `TestPasskeyAckRefusesWithoutUserVerification`.
   - `TestPasskeyAckRefusesACounterThatGoesBack`: credential counter 5 then 3 refused; 0 then 0 passes.
-  - `TestTwoPasskeyAcksAtOnceBothSign`: two goroutines, counters 6 and 7 from the same credential, both succeed (Review Focus 4).
+  - `TestTwoPasskeyAcksAtOnceKeepTheHigherCount`: two goroutines, counters 6 and 7 from the same credential; 7 always signs, 6 signs only if it takes the lock first, and the stored count ends at 7 (Review Focus 4).
   - `discord_test.go`: `TestPostSendsContent` against `httptest.Server`; `TestPostTimesOut` with a handler that sleeps past a 50ms timeout.
 - [ ] **Step 2: Run** `go test ./internal/adapters/outbound/... -run 'PasskeyAck|Post'` - expect FAIL.
 - [ ] **Step 3: Implement** per Global Constraints. `ValidateLogin` with `SessionData{Challenge: base64url(sha256), UserID: []byte("vouch"), AllowedCredentialIDs: <active ids>, UserVerification: protocol.VerificationRequired}`; check `UserPresent` and `UserVerified` flags on the result. Update the count under `lockRegistry`.
