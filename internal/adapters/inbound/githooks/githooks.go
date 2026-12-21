@@ -57,17 +57,29 @@ func script(name, vouch string) string {
 	return s + passthrough
 }
 
-// PushedRevs reads pre-push stdin lines "<local ref> <local sha> <remote ref> <remote sha>" and returns the
-// local shas to gate, skipping deletions and tags.
-func PushedRevs(r io.Reader) []string {
-	var revs []string
+// Pushed is a local ref and sha a push sends.
+type Pushed struct{ Ref, SHA string }
+
+// PushedRefs reads pre-push stdin lines "<local ref> <local sha> <remote ref> <remote sha>" and returns
+// the local refs to gate, skipping deletions and tags.
+func PushedRefs(r io.Reader) []Pushed {
+	var out []Pushed
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
 		if len(f) != 4 || strings.HasPrefix(f[0], "refs/tags/") || strings.Trim(f[1], "0") == "" {
 			continue
 		}
-		revs = append(revs, f[1])
+		out = append(out, Pushed{Ref: f[0], SHA: f[1]})
+	}
+	return out
+}
+
+// PushedRevs returns the local shas of PushedRefs.
+func PushedRevs(r io.Reader) []string {
+	var revs []string
+	for _, p := range PushedRefs(r) {
+		revs = append(revs, p.SHA)
 	}
 	return revs
 }

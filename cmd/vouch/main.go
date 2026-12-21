@@ -285,11 +285,17 @@ func cmdGate(ctx context.Context, cfg config.Config, args []string) int {
 		return 2
 	}
 	revs := []string{"HEAD"}
+	var pushed []githooks.Pushed
 	if *prePush {
-		revs = githooks.PushedRevs(os.Stdin)
+		pushed = githooks.PushedRefs(os.Stdin)
+		revs = nil
+		for _, p := range pushed {
+			revs = append(revs, p.SHA)
+		}
 	}
 	cwd, _ := os.Getwd()
 	steps := gateSteps(cfg)
+	steps.NeedsAck = needsAck(cfg, cwd, pushed)
 	if *prePush {
 		steps.StartPoster = startPoster(cfg, cwd)
 	}
@@ -435,7 +441,9 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	}
 	if m, ok := hook.Find(ms, hook.Push, hook.PRCreate); ok {
 		ctx = logx.With(ctx, "action", string(m.Action), "dir", m.Dir)
-		if d := app.Gate(ctx, gateSteps(cfg), m.Dir, []string{"HEAD"}); !d.Allow {
+		steps := gateSteps(cfg)
+		steps.NeedsAck = needsAck(cfg, m.Dir, nil)
+		if d := app.Gate(ctx, steps, m.Dir, []string{"HEAD"}); !d.Allow {
 			os.Stdout.Write(hook.Deny(d.Reason))
 		}
 	}

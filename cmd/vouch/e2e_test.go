@@ -1731,3 +1731,74 @@ func TestInstallAckServerWritesAndStartsTheUserUnit(t *testing.T) {
 		t.Fatalf("systemctl calls:\n%s", b)
 	}
 }
+
+// signedWorld is a signed repo whose review has one minor finding, with the person's webhook set to a fake Discord.
+func signedWorld(t *testing.T, status int, withRP bool) (*world, *discordFake) {
+	w := newWorld(t)
+	w.writeRules()
+	dir := w.signer()
+	if _, errOut, code := w.vouch("", "secure"); code != 0 {
+		t.Fatalf("secure: %d %s", code, errOut)
+	}
+	d := newDiscord(t, status)
+	if err := os.WriteFile(filepath.Join(w.home, "discord_webhook"), []byte(d.url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if withRP {
+		os.MkdirAll(filepath.Join(dir, "passkeys"), 0o755)
+		os.WriteFile(filepath.Join(dir, "passkeys", "rp.json"), []byte(`{"rp_id":"laptop.tail1.ts.net","origin":"https://laptop.tail1.ts.net"}`), 0o644)
+	}
+	w.setCodexOutput(minorFinding)
+	if _, errOut, code := w.vouch("", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	return w, d
+}
+
+func TestGateSendsTheAckLinkOnce(t *testing.T) {
+	w, d := signedWorld(t, 204, true)
+	for range 2 {
+		if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "vouch ack") {
+			t.Fatalf("%d %s", code, errOut)
+		}
+	}
+	id := filepath.Base(w.reviewDirs()[0])
+	want := "acme/widget feat: review " + id + " needs your ack. 1 finding(s) below blocker.\nhttps://laptop.tail1.ts.net/review/" + id
+	if got := d.messages(); len(got) != 1 || got[0] != want {
+		t.Fatalf("messages %q want [%q]", got, want)
+	}
+}
+
+func TestGateNamesThePushedBranch(t *testing.T) {
+	w, d := signedWorld(t, 204, false)
+	sha := w.git(w.checkout, "rev-parse", "HEAD")
+	in := "refs/heads/release " + sha + " refs/heads/feat " + strings.Repeat("0", 40) + "\n"
+	if _, _, code := w.vouch(in, "gate", "--pre-push"); code != 2 {
+		t.Fatal("must refuse")
+	}
+	got := d.messages()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "acme/widget release: review ") || strings.Contains(got[0], "https://") {
+		t.Fatalf("messages %q", got)
+	}
+}
+
+func TestGateWithoutWebhookStaysQuiet(t *testing.T) {
+	w, d := signedWorld(t, 204, true)
+	os.Remove(filepath.Join(w.home, "discord_webhook"))
+	if _, _, code := w.vouch("", "gate"); code != 2 {
+		t.Fatal("must refuse")
+	}
+	if got := d.messages(); len(got) != 0 {
+		t.Fatalf("messages %q", got)
+	}
+}
+
+func TestGatePostFailureKeepsTheRefusal(t *testing.T) {
+	w, d := signedWorld(t, 500, true)
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "vouch ack") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if len(d.messages()) != 1 {
+		t.Fatal("must have tried once")
+	}
+}

@@ -169,3 +169,35 @@ func TestGateStartsPosterOnlyWhenWorthIt(t *testing.T) {
 		})
 	}
 }
+
+func TestGateAsksForAnAckOnceInASignedRepo(t *testing.T) {
+	minor := review.Finding{Path: "a.go", Line: 3, Severity: review.Minor, Body: "meh"}
+	for _, c := range []struct {
+		name     string
+		mode     review.Mode
+		findings []review.Finding
+		acked    bool
+		want     int
+	}{
+		{"signed and unacked", review.Signed, []review.Finding{minor}, false, 1},
+		{"standard", review.Standard, []review.Finding{minor}, false, 0},
+		{"blocking", review.Signed, []review.Finding{{Severity: review.Blocker, Body: "bad"}}, false, 0},
+		{"clean", review.Signed, nil, false, 0},
+		{"acked", review.Signed, []review.Finding{minor}, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rv := review.Review{Meta: review.Meta{ID: "r1"}, Result: review.Result{Findings: c.findings}}
+			s := gateWith(rv, true)
+			s.Mode = func(review.RepoID) review.Mode { return c.mode }
+			s.Verified = func(context.Context, review.Meta) bool { return c.acked }
+			var asked []string
+			s.NeedsAck = func(_ context.Context, _ review.RepoID, rv review.Review, _ review.Policy) {
+				asked = append(asked, rv.Meta.ID)
+			}
+			Gate(context.Background(), s, "", head)
+			if len(asked) != c.want {
+				t.Fatalf("asked %v, want %d", asked, c.want)
+			}
+		})
+	}
+}

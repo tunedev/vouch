@@ -32,6 +32,8 @@ type GateSteps struct {
 	Verified func(ctx context.Context, m review.Meta) bool
 	// StartPoster has review id posted to its PR once the push lands; nil never posts.
 	StartPoster func(ctx context.Context, id string) error
+	// NeedsAck is told when a signed repo's push is refused only for a missing ack; nil never notifies.
+	NeedsAck func(ctx context.Context, repo review.RepoID, rv review.Review, p review.Policy)
 }
 
 // Gate allows a push only when the code at every rev in dir's checkout has an archived review that passes,
@@ -90,6 +92,9 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 		d := judge(rv, p, acked(ctx, s, repo, rv), s.Mode(repo))
 		if d.Allow {
 			startPoster(ctx, s, p, rv)
+		}
+		if d.Rule == "unacked" && s.NeedsAck != nil && s.Mode(repo) == review.Signed {
+			s.NeedsAck(ctx, repo, rv, p)
 		}
 		return d
 	}
