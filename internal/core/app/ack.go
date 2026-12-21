@@ -58,8 +58,15 @@ func sign(ctx context.Context, s AckSteps, rv review.Review, posted *review.AckS
 	if posted == nil {
 		return s.Sign(ctx, review.NewAckStatement(rv.Meta, s.Now()))
 	}
-	if *posted != review.NewAckStatement(rv.Meta, posted.SignedAt) {
+	want := review.NewAckStatement(rv.Meta, posted.SignedAt)
+	sameFields := *posted
+	sameFields.SignedAt = want.SignedAt
+	switch {
+	case sameFields != want:
 		return fmt.Errorf("the statement is not for review %s: reload the page and ack again", rv.Meta.ID)
+	case *posted != want:
+		return fmt.Errorf("the statement for review %s was re-encoded (signed_at %s is not the UTC time it was issued with): reload the page and ack again",
+			rv.Meta.ID, posted.SignedAt.Format(time.RFC3339Nano))
 	}
 	return s.Sign(ctx, *posted)
 }

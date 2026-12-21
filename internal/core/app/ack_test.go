@@ -50,6 +50,21 @@ func TestAckRefusesAPostedStatementForAnotherReview(t *testing.T) {
 	}
 }
 
+func TestAckNamesAReEncodedStatement(t *testing.T) {
+	var got review.AckStatement
+	s := ackWith(review.Signed, &got)
+	rv, _ := s.Load("r1")
+	posted := review.NewAckStatement(rv.Meta, time.Now())
+	posted.SignedAt = posted.SignedAt.In(time.FixedZone("", 3600))
+	_, err := Ack(context.Background(), s, "", "r1", &posted)
+	if err == nil || !strings.Contains(err.Error(), "re-encoded") || strings.Contains(err.Error(), "not for review") {
+		t.Fatalf("err = %v", err)
+	}
+	if got != (review.AckStatement{}) {
+		t.Fatalf("signer was called with %+v", got)
+	}
+}
+
 func TestAckRefusesAPostedStatementInAStandardRepo(t *testing.T) {
 	var got review.AckStatement
 	s := ackWith(review.Standard, &got)
