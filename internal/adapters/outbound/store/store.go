@@ -187,6 +187,20 @@ func (s Store) ForKey(r review.RepoID, key string) (review.Review, bool, error) 
 	return review.Review{}, false, err
 }
 
+// Current returns the newest review of the code identified by key that was written under the repo's
+// current rules.md.
+func (s Store) Current(r review.RepoID, key string) (review.Review, bool, error) {
+	rv, ok, err := s.ForKey(r, key)
+	if err != nil || !ok {
+		return rv, ok, err
+	}
+	rules, err := s.Rules(r)
+	if err != nil || rv.Meta.RulesHash != review.RulesHash(rules) {
+		return review.Review{}, false, err
+	}
+	return rv, true, nil
+}
+
 func (s Store) Previous(r review.RepoID, slug, excludeHead string) (review.Review, bool, error) {
 	all, err := s.all(r)
 	for _, rv := range all {

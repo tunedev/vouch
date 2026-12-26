@@ -91,7 +91,7 @@ func reviewSteps(cfg config.Config) app.ReviewSteps {
 	return app.ReviewSteps{
 		Resolve:  res.Resolve,
 		Snapshot: g.Snapshot,
-		Cached:   st.ForKey,
+		Cached:   st.Current,
 		Previous: st.Previous,
 		Rules:    st.Rules,
 		Prepare: func(ctx context.Context, t review.Target) (review.Target, string, error) {
@@ -254,7 +254,7 @@ func backgroundSteps(cfg config.Config, childArgs []string) app.BackgroundSteps 
 		Repo:     checkoutRepo(g),
 		Snapshot: checkoutSnapshot(g),
 		OptedIn:  optedIn(st),
-		Cached:   st.ForKey,
+		Cached:   st.Current,
 		Start:    start(st, childArgs),
 	}
 }
