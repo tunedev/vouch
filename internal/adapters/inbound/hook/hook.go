@@ -36,6 +36,7 @@ const (
 	AckAction   Action = "ack"
 	RulesAccept Action = "rules_accept"
 	RepoSet     Action = "repo_set"
+	Passkey     Action = "passkey"
 )
 
 // Match is one action a command performs and the directory it acts on.
@@ -44,8 +45,8 @@ type Match struct {
 	Dir    string
 }
 
-// Classify lists, in order, the pushes, PR creations, commits, vouch acks, vouch rules accepts, and vouch repo sets
-// and unsets in command.
+// Classify lists, in order, the pushes, PR creations, commits, vouch acks, vouch rules accepts, vouch repo sets
+// and unsets, and vouch passkey adds, removes and webhook changes in command.
 // A preceding `cd <path>` segment changes the directory for later segments.
 func Classify(command, cwd string) []Match {
 	dir := cwd
@@ -83,6 +84,8 @@ func Classify(command, cwd string) []Match {
 				ms = append(ms, Match{RulesAccept, dir})
 			case words[1] == "repo" && len(words) > 2 && (words[2] == "set" || words[2] == "unset"):
 				ms = append(ms, Match{RepoSet, dir})
+			case words[1] == "passkey" && len(words) > 2 && slices.Contains([]string{"add", "remove", "webhook"}, words[2]):
+				ms = append(ms, Match{Passkey, dir})
 			}
 		}
 	}
@@ -91,15 +94,53 @@ func Classify(command, cwd string) []Match {
 
 var wrappers = []string{"env", "command", "exec", "time", "nohup", "sudo", "!", "then", "do", "else"}
 
-// commandWords drops leading wrappers and shell keywords and unquotes the command word.
+// commandWords drops leading wrappers, sudo's options, and shell keywords, and unquotes the command word.
 func commandWords(words []string) []string {
 	for len(words) > 0 && slices.Contains(wrappers, words[0]) {
+		if words[0] == "sudo" {
+			words = sudoOptions(words)
+		}
 		words = words[1:]
 	}
 	if len(words) > 0 {
 		words[0] = strings.Trim(words[0], `"'`)
 	}
 	return words
+}
+
+// sudoArgLetters are the sudo short options that take an argument; sudoArgLongs the long ones.
+const sudoArgLetters = "CDRTUghprtu"
+
+var sudoArgLongs = []string{"--chdir", "--chroot", "--close-from", "--command-timeout", "--group", "--host",
+	"--other-user", "--prompt", "--role", "--type", "--user"}
+
+// sudoOptions drops the options, and their arguments, that follow words[0], a sudo, keeping words[0].
+func sudoOptions(words []string) []string {
+	rest := words[1:]
+	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		opt := rest[0]
+		rest = rest[1:]
+		if opt == "--" {
+			break
+		}
+		if takesNextArg(opt) && len(rest) > 0 {
+			rest = rest[1:]
+		}
+	}
+	return append(words[:1:1], rest...)
+}
+
+// takesNextArg reports whether sudo option opt takes its argument from the next word.
+func takesNextArg(opt string) bool {
+	if strings.HasPrefix(opt, "--") {
+		return slices.Contains(sudoArgLongs, opt)
+	}
+	for i, c := range opt[1:] {
+		if strings.ContainsRune(sudoArgLetters, c) {
+			return i == len(opt)-2
+		}
+	}
+	return false
 }
 
 // Find returns the first match whose action is one of as.

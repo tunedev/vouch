@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake tailscale: status --json reports $FAKE_TAILSCALE_DNS as this machine's DNS name; unset, it is not running.
+if [ -z "$FAKE_TAILSCALE_DNS" ]; then echo "tailscale is not running" >&2; exit 1; fi
+printf '{"Self":{"DNSName":"%s"}}\n' "$FAKE_TAILSCALE_DNS"

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vouch</title>
+<style>
+body { font: 16px/1.4 system-ui, sans-serif; margin: 1em auto; max-width: 46em; padding: 0 1em; }
+li { margin: .5em 0; }
+code { font-size: .85em; word-break: break-all; }
+button, .button { font-size: 1em; padding: .4em 1em; }
+#result { white-space: pre-wrap; font-weight: bold; }
+</style>
+</head>
+<body data-rp-id="{{.RPID}}">
+{{- if .Enroll}}
+<h1>Enroll a passkey</h1>
+<p>Save a passkey for vouch on this device. The terminal running <code>vouch passkey add</code> activates it.</p>
+<button id="enroll" data-algs="{{.CredAlgs}}">Save passkey</button>
+{{- else if .Review}}
+{{- with .Review}}
+<p><a href="/">All reviews</a></p>
+<h1>{{.Meta.Repo}} {{.Meta.Label}}</h1>
+<p>Review <code>{{.Meta.ID}}</code></p>
+<p>Key <code>{{.Meta.Key}}</code><br>Head tree <code>{{.Meta.HeadTree}}</code><br>Base tree <code>{{.Meta.BaseTree}}</code></p>
+<h2>Findings</h2>
+<ul>
+{{- range .Result.Findings}}
+<li>{{.Severity}} <code>{{.Path}}:{{.Line}}</code>: {{.Body}}</li>
+{{- else}}
+<li>None</li>
+{{- end}}
+</ul>
+{{- if .Result.Observations}}
+<h2>Observations</h2>
+<ul>
+{{- range .Result.Observations}}
+<li><code>{{.Path}}:{{.Line}}</code>: {{.Body}}</li>
+{{- end}}
+</ul>
+{{- end}}
+{{- if $.Blocking}}
+<p>{{$.Blocking}} blocking finding(s): fix them before acking.</p>
+{{- else}}
+<button id="ack" data-id="{{.Meta.ID}}">Ack with passkey</button>
+{{- end}}
+{{- end}}
+{{- else}}
+<h1>Waiting for an ack</h1>
+<ul>
+{{- range .Ackable}}
+<li><a class="button" href="/review/{{.ID}}">Ack</a> {{.Repo}} {{.Label}}, {{ago $.Now .StartedAt}} ago</li>
+{{- else}}
+<li>Nothing to ack</li>
+{{- end}}
+</ul>
+{{- if .Blocked}}
+<h2>Fix before acking</h2>
+<ul>
+{{- range .Blocked}}
+<li><a href="/review/{{.ID}}">{{.Repo}} {{.Label}}</a>: {{.Blocking}} blocking finding(s), {{ago $.Now .StartedAt}} ago</li>
+{{- end}}
+</ul>
+{{- end}}
+{{- end}}
+<p id="result"></p>
+<script src="/page.js"></script>
+</body>
+</html>

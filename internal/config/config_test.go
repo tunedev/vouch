@@ -166,3 +166,21 @@ func TestSetRepoKeyCreatesConfig(t *testing.T) {
 		t.Fatalf("%+v %v", c.For(widget), err)
 	}
 }
+
+func TestAckListenDefaultsToLoopback(t *testing.T) {
+	c, err := Load(t.TempDir(), env(nil))
+	if err != nil || c.AckListen != "127.0.0.1:8475" {
+		t.Fatalf("got %q, %v", c.AckListen, err)
+	}
+}
+
+func TestAckListenRefusesANonLoopbackAddress(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:8475", "pc:8475"} {
+		home := t.TempDir()
+		os.WriteFile(filepath.Join(home, "config.toml"), []byte("ack_listen = \""+addr+"\"\n"), 0o644)
+		_, err := Load(home, env(nil))
+		if err == nil || !strings.Contains(err.Error(), "ack_listen") {
+			t.Fatalf("%s: want ack_listen error, got %v", addr, err)
+		}
+	}
+}

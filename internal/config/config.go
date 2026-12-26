@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,7 @@ type Config struct {
 	GitNexusBin     string                `toml:"gitnexus_bin"`
 	ClaudeTokenFile string                `toml:"claude_token_file"`
 	LogLevel        string                `toml:"log_level"`
+	AckListen       string                `toml:"ack_listen"`
 	Repos           map[string]RepoPolicy `toml:"repos"`
 	Home            string                `toml:"-"`
 }
@@ -74,6 +76,7 @@ func Defaults() Config {
 		PostWait:      Duration{3 * time.Minute},
 		GitNexusBin:   "gitnexus",
 		LogLevel:      "info",
+		AckListen:     "127.0.0.1:8475",
 	}
 }
 
@@ -196,7 +199,23 @@ func (c Config) Validate() error {
 	if err := lvl.UnmarshalText([]byte(c.LogLevel)); err != nil {
 		errs = append(errs, fmt.Errorf("log_level must be debug|info|warn|error, got %q", c.LogLevel))
 	}
+	if !loopback(c.AckListen) {
+		errs = append(errs, fmt.Errorf("ack_listen must be a loopback host:port, got %q", c.AckListen))
+	}
 	return errors.Join(errs...)
+}
+
+// loopback reports whether addr is host:port with a loopback IP or localhost as the host and a numeric port.
+func loopback(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 func checkSeverity(s string) error {

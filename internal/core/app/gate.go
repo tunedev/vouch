@@ -32,6 +32,8 @@ type GateSteps struct {
 	Verified func(ctx context.Context, m review.Meta) bool
 	// StartPoster has review id posted to its PR once the push lands; nil never posts.
 	StartPoster func(ctx context.Context, id string) error
+	// NeedsAck is told when a signed repo's push is refused only for a missing ack; nil never notifies.
+	NeedsAck func(ctx context.Context, repo review.RepoID, rv review.Review, p review.Policy)
 }
 
 // Gate allows a push only when the code at every rev in dir's checkout has an archived review that passes,
@@ -91,6 +93,9 @@ func decide(ctx context.Context, s GateSteps, repo review.RepoID, key string) De
 		if d.Allow {
 			startPoster(ctx, s, p, rv)
 		}
+		if d.Rule == "unacked" && s.NeedsAck != nil && s.Mode(repo) == review.Signed {
+			s.NeedsAck(ctx, repo, rv, p)
+		}
 		return d
 	}
 	if started, ok := s.Running(key); ok {
@@ -128,19 +133,30 @@ func acked(ctx context.Context, s GateSteps, repo review.RepoID, rv review.Revie
 	return !rv.AckedAt.IsZero()
 }
 
+// Standing is the gate's rule for rv under p before any ack: "blocking", "clean", "below-threshold", or
+// "unacked" when only an ack lets it through.
+func Standing(rv review.Review, p review.Policy) string {
+	switch {
+	case len(rv.Result.AtOrAbove(p.GateSeverity)) > 0:
+		return "blocking"
+	case len(rv.Result.Findings) == 0:
+		return "clean"
+	case !p.AckBelow:
+		return "below-threshold"
+	}
+	return "unacked"
+}
+
 func judge(rv review.Review, p review.Policy, acked bool, mode review.Mode) Decision {
-	if blocking := rv.Result.AtOrAbove(p.GateSeverity); len(blocking) > 0 {
-		return Decision{Rule: "blocking", Reason: listFindings(
+	switch rule := Standing(rv, p); {
+	case rule == "blocking":
+		blocking := rv.Result.AtOrAbove(p.GateSeverity)
+		return Decision{Rule: rule, Reason: listFindings(
 			fmt.Sprintf("vouch: review %s has %d finding(s) at %s or above:\n", rv.Meta.ID, len(blocking), p.GateSeverity), blocking) +
 			"Fix them, commit, run vouch review, then retry."}
-	}
-	if len(rv.Result.Findings) == 0 {
-		return Decision{Allow: true, Rule: "clean"}
-	}
-	if !p.AckBelow {
-		return Decision{Allow: true, Rule: "below-threshold"}
-	}
-	if acked {
+	case rule != "unacked":
+		return Decision{Allow: true, Rule: rule}
+	case acked:
 		return Decision{Allow: true, Rule: "acked"}
 	}
 	return Decision{Rule: "unacked", Reason: listFindings(

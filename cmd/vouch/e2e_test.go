@@ -2,21 +2,33 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/descope/virtualwebauthn"
+	"github.com/tunedev/vouch/internal/core/review"
 )
 
 var bin string
 
 func TestMain(m *testing.M) {
+	if os.Getenv("VOUCH_TEST_SLEEP") != "" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
 	dir, _ := os.MkdirTemp("", "vouch-bin-")
 	bin = filepath.Join(dir, "vouch")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
@@ -1337,6 +1349,19 @@ func TestHookDeniesRulesAccept(t *testing.T) {
 	}
 }
 
+func TestHookDeniesPasskeyChanges(t *testing.T) {
+	w := newWorld(t)
+	for _, cmd := range []string{"sudo /usr/local/bin/vouch passkey add --label ipad", "sudo vouch passkey remove abc", "vouch passkey webhook"} {
+		out, _, code := w.vouch(hookInput(cmd, w.checkout), "hook")
+		if code != 0 || !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "only the user can change passkeys") {
+			t.Fatalf("%s: %d %s", cmd, code, out)
+		}
+	}
+	if out, _, _ := w.vouch(hookInput("vouch passkey list", w.checkout), "hook"); out != "" {
+		t.Fatalf("list must be allowed: %s", out)
+	}
+}
+
 // vouchDevNull runs vouch with stdin on /dev/null, as an agent's shell does.
 func (w *world) vouchDevNull(args ...string) (string, string, int) {
 	w.t.Helper()
@@ -1552,5 +1577,288 @@ func TestPrePushPostsFindingsBelowThreshold(t *testing.T) {
 	}
 	if args, _ := os.ReadFile(filepath.Join(w.logs, "gh-pulls.args")); !strings.Contains(string(args), "repos/acme/widget/commits/"+sha+"/pulls") {
 		t.Fatalf("pulls lookup: %s", args)
+	}
+}
+
+// startAckServer runs vouch ack-server on a free loopback port and returns its base URL.
+func (w *world) startAckServer() string {
+	w.t.Helper()
+	return w.startAckServerWith("")
+}
+
+// startAckServerWith is startAckServer with config, a config.toml body, ahead of ack_listen.
+func (w *world) startAckServerWith(config string) string {
+	w.t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	w.writeConfig("ack_listen = \"" + addr + "\"\n" + config)
+	c := exec.Command(bin, "ack-server")
+	var errb bytes.Buffer
+	c.Dir, c.Env, c.Stderr = w.checkout, w.env, &errb
+	if err := c.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { c.Process.Kill(); c.Wait() })
+	base := "http://" + addr
+	w.waitFor("ack-server to listen", func() bool {
+		res, err := http.Get(base + "/")
+		if err == nil {
+			res.Body.Close()
+		}
+		return err == nil
+	})
+	return base
+}
+
+func httpGet(t *testing.T, url string) string {
+	t.Helper()
+	res, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return string(b)
+}
+
+func httpPost(t *testing.T, url, body string) (int, string) {
+	t.Helper()
+	res, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// remoteAck asks the server for review id's challenge, has d assert over it, and posts the ack with the
+// statement edit returns for the server's statement bytes.
+func remoteAck(t *testing.T, base, id string, d device, counter uint32, edit func([]byte) []byte) (int, string) {
+	t.Helper()
+	code, body := httpPost(t, base+"/review/"+id+"/challenge", "{}")
+	if code != 200 {
+		t.Fatalf("challenge: %d %s", code, body)
+	}
+	var c struct {
+		Statement json.RawMessage `json:"statement"`
+		Challenge string          `json:"challenge"`
+	}
+	if err := json.Unmarshal([]byte(body), &c); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := base64.RawURLEncoding.DecodeString(c.Challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := d.cred
+	cred.Counter = counter
+	assertion := virtualwebauthn.CreateAssertionResponse(localRP, d.auth, cred,
+		virtualwebauthn.AssertionOptions{Challenge: challenge, RelyingPartyID: localRP.ID})
+	b, _ := json.Marshal(map[string]any{"statement": json.RawMessage(edit(c.Statement)), "assertion": json.RawMessage(assertion)})
+	return httpPost(t, base+"/review/"+id+"/ack", string(b))
+}
+
+func verbatim(b []byte) []byte { return b }
+
+// offsetSignedAt rewrites signed_at to the same instant at +01:00.
+func offsetSignedAt(t *testing.T) func([]byte) []byte {
+	return func(b []byte) []byte {
+		var st review.AckStatement
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+		at := st.SignedAt.In(time.FixedZone("", 3600)).Format(time.RFC3339Nano)
+		return []byte(strings.Replace(string(b), st.SignedAt.Format(time.RFC3339Nano), at, 1))
+	}
+}
+
+func TestRemoteAckLetsThePushThrough(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	_, discord := w.passkeySigner(http.StatusNoContent)
+	if _, errOut, code := w.vouch("", "secure"); code != 0 {
+		t.Fatalf("secure: %d %s", code, errOut)
+	}
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+	dev := newDevice()
+	w.addPasskey(dev, "ipad")
+	base := w.startAckServer()
+
+	if list := httpGet(t, base+"/"); !strings.Contains(list, `href="/review/`+id+`"`) {
+		t.Fatalf("pending list does not offer %s:\n%s", id, list)
+	}
+	if code, body := remoteAck(t, base, id, dev, 1, offsetSignedAt(t)); code == 200 || !strings.Contains(body, "reload the page and ack again") {
+		t.Fatalf("a re-encoded statement must be refused: %d %s", code, body)
+	}
+	if code, body := remoteAck(t, base, id, dev, 2, verbatim); code != 200 {
+		t.Fatalf("ack: %d %s", code, body)
+	}
+	if _, errOut, code := w.vouch("", "gate"); code != 0 {
+		t.Fatalf("a passkey ack must let the push through: %d %s", code, errOut)
+	}
+	if list := httpGet(t, base+"/"); strings.Contains(list, id) {
+		t.Fatalf("an acked review is still pending:\n%s", list)
+	}
+	want := "github.com/acme/widget review " + id + " acked with passkey ipad"
+	if !slices.Contains(discord.messages(), want) {
+		t.Fatalf("discord got %q, want %q", discord.messages(), want)
+	}
+}
+
+func TestPendingListsOnlyWhatTheGateRefuses(t *testing.T) {
+	policy := "[repos.\"github.com/acme/widget\"]\ngate_severity = \"major\"\nack_below = false\n"
+	for _, c := range []struct{ name, output, config string }{
+		{"clean", cleanReview, ""},
+		{"below threshold with ack_below false", minorFinding, policy},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.writeRules()
+			w.signer()
+			if _, errOut, code := w.vouch("", "secure"); code != 0 {
+				t.Fatalf("secure: %d %s", code, errOut)
+			}
+			w.writeConfig(c.config)
+			w.setCodexOutput(c.output)
+			w.vouch("", "review")
+			if _, errOut, code := w.vouch("", "gate"); code != 0 {
+				t.Fatalf("the gate must allow it: %d %s", code, errOut)
+			}
+			id := filepath.Base(w.reviewDirs()[0])
+			if list := httpGet(t, w.startAckServerWith(c.config)+"/"); strings.Contains(list, id) {
+				t.Fatalf("a review the gate allows is listed:\n%s", list)
+			}
+		})
+	}
+}
+
+func TestRemoteAckIsRefusedForAStandardRepo(t *testing.T) {
+	w := newWorld(t)
+	w.writeRules()
+	dir, _ := w.passkeySigner(http.StatusNoContent)
+	w.setCodexOutput(minorFinding)
+	w.vouch("", "review")
+	id := filepath.Base(w.reviewDirs()[0])
+	dev := newDevice()
+	w.addPasskey(dev, "ipad")
+	base := w.startAckServer()
+	if code, body := remoteAck(t, base, id, dev, 1, verbatim); code == 200 || !strings.Contains(body, "passkey acks are for signed repos") {
+		t.Fatalf("%d %s", code, body)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "acks", "*")); len(m) != 0 {
+		t.Fatalf("nothing may be signed: %v", m)
+	}
+}
+
+func TestInstallAckServerWritesAndStartsTheUserUnit(t *testing.T) {
+	w := newWorld(t)
+	calls := filepath.Join(w.logs, "systemctl.calls")
+	if out, errOut, code := w.vouch("", "install-ack-server"); code != 0 || !strings.Contains(out, "tailscale serve --bg 8475") {
+		t.Fatalf("%d %s %s", code, out, errOut)
+	}
+	unit, err := os.ReadFile(filepath.Join(filepath.Dir(w.home), ".config", "systemd", "user", "vouch-ack-server.service"))
+	if err != nil || !strings.Contains(string(unit), "ExecStart=%h/.local/bin/vouch ack-server\n") || !strings.Contains(string(unit), "Restart=on-failure\n") {
+		t.Fatalf("unit %s (%v)", unit, err)
+	}
+	if b, _ := os.ReadFile(calls); !strings.Contains(string(b), "--user enable --now vouch-ack-server.service") {
+		t.Fatalf("systemctl calls:\n%s", b)
+	}
+}
+
+// signedWorld is a signed repo whose review has one minor finding, with the person's webhook set to a fake Discord.
+func signedWorld(t *testing.T, status int, withRP bool) (*world, *discordFake) {
+	w := newWorld(t)
+	w.writeRules()
+	dir := w.signer()
+	if _, errOut, code := w.vouch("", "secure"); code != 0 {
+		t.Fatalf("secure: %d %s", code, errOut)
+	}
+	d := newDiscord(t, status)
+	if err := os.WriteFile(filepath.Join(w.home, "discord_webhook"), []byte(d.url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if withRP {
+		os.MkdirAll(filepath.Join(dir, "passkeys"), 0o755)
+		os.WriteFile(filepath.Join(dir, "passkeys", "rp.json"), []byte(`{"rp_id":"laptop.tail1.ts.net","origin":"https://laptop.tail1.ts.net"}`), 0o644)
+	}
+	w.setCodexOutput(minorFinding)
+	if _, errOut, code := w.vouch("", "review"); code != 0 {
+		t.Fatalf("review: %d %s", code, errOut)
+	}
+	return w, d
+}
+
+func TestGateSendsTheAckLinkOnce(t *testing.T) {
+	w, d := signedWorld(t, 204, true)
+	for range 2 {
+		if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "vouch ack") {
+			t.Fatalf("%d %s", code, errOut)
+		}
+	}
+	id := filepath.Base(w.reviewDirs()[0])
+	want := "acme/widget feat: review " + id + " needs your ack. 1 finding(s) below blocker.\nhttps://laptop.tail1.ts.net/review/" + id
+	if got := d.messages(); len(got) != 1 || got[0] != want {
+		t.Fatalf("messages %q want [%q]", got, want)
+	}
+}
+
+func TestGateNamesThePushedBranch(t *testing.T) {
+	w, d := signedWorld(t, 204, false)
+	sha := w.git(w.checkout, "rev-parse", "HEAD")
+	in := "refs/heads/release " + sha + " refs/heads/feat " + strings.Repeat("0", 40) + "\n"
+	if _, _, code := w.vouch(in, "gate", "--pre-push"); code != 2 {
+		t.Fatal("must refuse")
+	}
+	got := d.messages()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "acme/widget release: review ") || strings.Contains(got[0], "https://") {
+		t.Fatalf("messages %q", got)
+	}
+}
+
+func TestGateNamesADetachedHead(t *testing.T) {
+	w, d := signedWorld(t, 204, false)
+	w.git(w.checkout, "checkout", "-q", "--detach")
+	if _, _, code := w.vouch("", "gate"); code != 2 {
+		t.Fatal("must refuse")
+	}
+	if got := d.messages(); len(got) != 1 || !strings.HasPrefix(got[0], "acme/widget (detached): review ") {
+		t.Fatalf("messages %q", got)
+	}
+}
+
+func TestGateWithoutWebhookStaysQuiet(t *testing.T) {
+	w, d := signedWorld(t, 204, true)
+	os.Remove(filepath.Join(w.home, "discord_webhook"))
+	if _, _, code := w.vouch("", "gate"); code != 2 {
+		t.Fatal("must refuse")
+	}
+	if got := d.messages(); len(got) != 0 {
+		t.Fatalf("messages %q", got)
+	}
+}
+
+func TestGatePostFailureKeepsTheRefusal(t *testing.T) {
+	w, d := signedWorld(t, 500, true)
+	if _, errOut, code := w.vouch("", "gate"); code != 2 || !strings.Contains(errOut, "vouch ack") {
+		t.Fatalf("%d %s", code, errOut)
+	}
+	if len(d.messages()) != 1 {
+		t.Fatal("must have tried once")
+	}
+	d.setStatus(http.StatusNoContent)
+	for range 2 {
+		if _, errOut, code := w.vouch("", "gate"); code != 2 {
+			t.Fatalf("%d %s", code, errOut)
+		}
+	}
+	if got := d.messages(); len(got) != 2 || got[1] != got[0] {
+		t.Fatalf("after a failed post the gate must post once more and then stay quiet: %q", got)
 	}
 }

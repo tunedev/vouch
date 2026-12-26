@@ -37,6 +37,12 @@ const usage = `usage: vouch <command>
   post [--await] <review-id>   publish an archived review to its PR; --await waits for the PR to reach its commit
   ack [review-id]     acknowledge a review's findings (user only)
   setup-signer [--rotate]   (root, from /usr/local/bin) create the ack signer, or replace its key
+  passkey webhook     (root) set the Discord webhook the signer announces passkey events on
+  passkey add --label <name> [--rp-id <host>]   (root) enroll a phone or tablet passkey through a link
+  passkey list        list enrolled passkeys and the acks each made
+  passkey remove <id>   (root) delete a passkey and list the acks it made
+  ack-server          serve the passkey ack page on ack_listen (publish with: tailscale serve --bg <port>)
+  install-ack-server  run ack-server as a systemd user service
   secure              switch this repo to signed acks (needs: sudo /usr/local/bin/vouch setup-signer)
   gate [--pre-push]   exit 0 if the code at HEAD has a review that passes (acked counts);
                       with --pre-push, each sha in git's pre-push stdin
@@ -80,6 +86,14 @@ func run(args []string) int {
 	if args[0] == "setup-signer" {
 		return cmdSetupSigner(args[1:])
 	}
+	switch args[0] {
+	case "sign-passkey":
+		return cmdSignPasskey()
+	case "passkey-enroll":
+		return cmdPasskeyEnroll()
+	case "passkey":
+		return cmdPasskey(args[1:])
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vouch: config:", err)
@@ -106,6 +120,10 @@ func run(args []string) int {
 		return cmdList(ctx, cfg)
 	case "ack":
 		return cmdAck(ctx, cfg, args[1:])
+	case "ack-server":
+		return cmdAckServer(ctx, cfg)
+	case "install-ack-server":
+		return cmdInstallAckServer(ctx, cfg)
 	case "secure":
 		return cmdSecure(ctx, cfg)
 	case "gate":
@@ -267,11 +285,17 @@ func cmdGate(ctx context.Context, cfg config.Config, args []string) int {
 		return 2
 	}
 	revs := []string{"HEAD"}
+	var pushed []githooks.Pushed
 	if *prePush {
-		revs = githooks.PushedRevs(os.Stdin)
+		pushed = githooks.PushedRefs(os.Stdin)
+		revs = nil
+		for _, p := range pushed {
+			revs = append(revs, p.SHA)
+		}
 	}
 	cwd, _ := os.Getwd()
 	steps := gateSteps(cfg)
+	steps.NeedsAck = needsAck(cfg, cwd, pushed)
 	if *prePush {
 		steps.StartPoster = startPoster(cfg, cwd)
 	}
@@ -343,7 +367,7 @@ func cmdAck(ctx context.Context, cfg config.Config, args []string) int {
 	cwd, _ := os.Getwd()
 	steps := ackSteps(cfg)
 	steps.Show = printFindings
-	rv, err := app.Ack(ctx, steps, cwd, id)
+	rv, err := app.Ack(ctx, steps, cwd, id, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -398,6 +422,11 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 			"Ask them to run: vouch repo set <key> <value> (in Claude Code: ! vouch repo set <key> <value>)")
 		return 0
 	}
+	if m, ok := hook.Find(ms, hook.Passkey); ok {
+		deny(ctx, string(m.Action), "vouch: only the user can change passkeys or the signer's webhook. "+
+			"Ask them to run it in their terminal: sudo /usr/local/bin/vouch passkey add|remove|webhook")
+		return 0
+	}
 	if m, ok := hook.Find(ms, hook.RulesAccept); ok {
 		slog.InfoContext(ctx, "hook", "action", string(m.Action), "dir", m.Dir, "allow", false)
 		os.Stdout.Write(hook.Deny("vouch: only the user can activate review rules. " +
@@ -417,7 +446,9 @@ func cmdHook(ctx context.Context, cfg config.Config) int {
 	}
 	if m, ok := hook.Find(ms, hook.Push, hook.PRCreate); ok {
 		ctx = logx.With(ctx, "action", string(m.Action), "dir", m.Dir)
-		if d := app.Gate(ctx, gateSteps(cfg), m.Dir, []string{"HEAD"}); !d.Allow {
+		steps := gateSteps(cfg)
+		steps.NeedsAck = needsAck(cfg, m.Dir, nil)
+		if d := app.Gate(ctx, steps, m.Dir, []string{"HEAD"}); !d.Allow {
 			os.Stdout.Write(hook.Deny(d.Reason))
 		}
 	}

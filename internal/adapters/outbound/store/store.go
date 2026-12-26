@@ -114,7 +114,11 @@ func mustJSON(v any) []byte {
 	return b
 }
 
+// Load reads review id, refusing an id that is not a review id.
 func (s Store) Load(id string) (review.Review, error) {
+	if !review.ValidID(id) {
+		return review.Review{}, fmt.Errorf("%q is not a review id", id)
+	}
 	matches, _ := filepath.Glob(filepath.Join(s.Home, "repos", "*", "*", "*", "reviews", id))
 	if len(matches) != 1 {
 		return review.Review{}, fmt.Errorf("review %s not found", id)
@@ -200,6 +204,18 @@ func (s Store) List(r review.RepoID) ([]review.Meta, error) {
 		metas[i] = rv.Meta
 	}
 	return metas, err
+}
+
+// Repos lists the repos with a directory under the home's repos/.
+func (s Store) Repos() ([]review.RepoID, error) {
+	dirs, err := filepath.Glob(filepath.Join(s.Home, "repos", "*", "*", "*"))
+	repos := make([]review.RepoID, 0, len(dirs))
+	for _, d := range dirs {
+		parts := strings.Split(filepath.ToSlash(d), "/")
+		n := len(parts)
+		repos = append(repos, review.RepoID{Host: parts[n-3], Owner: parts[n-2], Name: parts[n-1]})
+	}
+	return repos, err
 }
 
 func (s Store) SetPostedURL(id, url string) error {

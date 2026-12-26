@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,29 +21,34 @@ import (
 const (
 	DefaultDir = "/var/lib/vouch"
 	DefaultCmd = "sudo -u vouchack /usr/local/lib/vouch/vouch-sign"
-	Namespace  = "vouch-ack"
-	Identity   = "vouch"
+	// DefaultPasskeyCmd runs the signer's passkey commands, which sudoers allows without a password.
+	DefaultPasskeyCmd = "sudo -n -u vouchack /usr/local/lib/vouch/vouch-sign"
+	Namespace         = "vouch-ack"
+	Identity          = "vouch"
 )
 
-// Signer signs through Cmd and verifies against Dir; Sudoers, when set, is the sudoers rule Cmd relies on.
+// Signer signs through Cmd, or PasskeyCmd for passkey acks and enrollment, and verifies against Dir;
+// Sudoers, when set, is the sudoers rule both commands rely on.
 type Signer struct {
-	Dir     string
-	Cmd     []string
-	Sudoers string
-	Timeout time.Duration
+	Dir        string
+	Cmd        []string
+	PasskeyCmd []string
+	Sudoers    string
+	Timeout    time.Duration
 }
 
-// FromEnv is the production signer, with VOUCH_SIGNER_DIR and VOUCH_SIGNER_CMD as test seams.
+// FromEnv is the production signer, with VOUCH_SIGNER_DIR and VOUCH_SIGNER_CMD as test seams;
+// VOUCH_SIGNER_CMD sets both commands.
 func FromEnv(getenv func(string) string, timeout time.Duration) Signer {
 	dir, cmd := getenv("VOUCH_SIGNER_DIR"), getenv("VOUCH_SIGNER_CMD")
 	if dir == "" {
 		dir = DefaultDir
 	}
-	sudoers := ""
+	passkeyCmd, sudoers := cmd, ""
 	if cmd == "" {
-		cmd, sudoers = DefaultCmd, SudoersPath
+		cmd, passkeyCmd, sudoers = DefaultCmd, DefaultPasskeyCmd, SudoersPath
 	}
-	return Signer{Dir: dir, Cmd: strings.Fields(cmd), Sudoers: sudoers, Timeout: timeout}
+	return Signer{Dir: dir, Cmd: strings.Fields(cmd), PasskeyCmd: strings.Fields(passkeyCmd), Sudoers: sudoers, Timeout: timeout}
 }
 
 // AllowedSignersLine is the allowed_signers entry trusting pub for vouch acks.
@@ -78,6 +84,41 @@ func (s Signer) Sign(ctx context.Context, st review.AckStatement) error {
 	}
 	b, _ := json.Marshal(st)
 	_, err := run.Cmd(ctx, s.Timeout, "", bytes.NewReader(b), s.Cmd[0], append(s.Cmd[1:], "sign")...)
+	return err
+}
+
+// SignPasskey returns a Sign step that has the passkey signer verify assertion over the statement and sign it.
+func (s Signer) SignPasskey(assertion json.RawMessage) func(ctx context.Context, st review.AckStatement) error {
+	return func(ctx context.Context, st review.AckStatement) error {
+		if err := st.Validate(); err != nil {
+			return err
+		}
+		if len(s.PasskeyCmd) == 0 {
+			return errors.New("no signer command configured")
+		}
+		b, _ := json.Marshal(struct {
+			Statement review.AckStatement `json:"statement"`
+			Assertion json.RawMessage     `json:"assertion"`
+		}{st, assertion})
+		_, err := run.Cmd(ctx, s.Timeout, "", bytes.NewReader(b), s.PasskeyCmd[0], append(s.PasskeyCmd[1:], "sign-passkey")...)
+		return passkeyCmdErr(err)
+	}
+}
+
+// EnrollPasskey passes an enrollment body, {"token","response"}, to the passkey signer.
+func (s Signer) EnrollPasskey(ctx context.Context, body io.Reader) error {
+	if len(s.PasskeyCmd) == 0 {
+		return errors.New("no signer command configured")
+	}
+	_, err := run.Cmd(ctx, s.Timeout, "", body, s.PasskeyCmd[0], append(s.PasskeyCmd[1:], "passkey-enroll")...)
+	return passkeyCmdErr(err)
+}
+
+// passkeyCmdErr names the fix when sudo asks for a password, which means setup-signer has not added the rule.
+func passkeyCmdErr(err error) error {
+	if err != nil && strings.Contains(err.Error(), "a password is required") {
+		return errors.New("the passkey signer is not set up: run: sudo /usr/local/bin/vouch setup-signer")
+	}
 	return err
 }
 

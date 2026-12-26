@@ -182,3 +182,24 @@ func TestFromEnvChecksSudoersOnlyForDefaultCmd(t *testing.T) {
 		t.Fatalf("a custom command has no sudoers rule, got %q", s.Sudoers)
 	}
 }
+
+func TestFromEnvPasskeyCmd(t *testing.T) {
+	env := map[string]string{}
+	if s := FromEnv(func(k string) string { return env[k] }, time.Minute); strings.Join(s.PasskeyCmd, " ") != "sudo -n -u vouchack /usr/local/lib/vouch/vouch-sign" {
+		t.Fatalf("default passkey command %q", s.PasskeyCmd)
+	}
+	env["VOUCH_SIGNER_CMD"] = "/bin/true x"
+	if s := FromEnv(func(k string) string { return env[k] }, time.Minute); strings.Join(s.PasskeyCmd, " ") != "/bin/true x" || strings.Join(s.Cmd, " ") != "/bin/true x" {
+		t.Fatalf("VOUCH_SIGNER_CMD sets both: %q %q", s.Cmd, s.PasskeyCmd)
+	}
+}
+
+func TestSignPasskeyExplainsAMissingSudoersLine(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-sign")
+	os.WriteFile(script, []byte("#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"), 0o755)
+	s := Signer{PasskeyCmd: []string{script}, Timeout: time.Minute}
+	err := s.SignPasskey(json.RawMessage(`{}`))(context.Background(), review.NewAckStatement(meta(), time.Now()))
+	if err == nil || !strings.Contains(err.Error(), "the passkey signer is not set up: run: sudo /usr/local/bin/vouch setup-signer") {
+		t.Fatalf("err = %v", err)
+	}
+}

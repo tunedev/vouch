@@ -125,7 +125,8 @@ response. `vouch ack-server` passes it with the token to
 `sudo /usr/local/bin/vouch passkey webhook` asks for the Discord webhook URL at the terminal (never from a
 file the person's user can write), posts a test message, and writes the URL to
 `/var/lib/vouch/discord_webhook` (`vouchack`, 0600) only after the person confirms the message arrived in
-their own channel. Root and the signer post only to this copy.
+their own channel. It refuses the URL in the invoking person's `~/.vouch/discord_webhook`, read as root before
+dropping to `vouchack`. Root and the signer post only to this copy.
 
 `vouch passkey list` reads the registry directly (labels, ids, `added_at`, whether each is active, and the acks each credential
 made, from `acks/*.passkey.json`). `sudo /usr/local/bin/vouch passkey remove <id>` deletes a credential and
@@ -218,8 +219,10 @@ no webhook file, nothing is posted. The post has a 5-second timeout; a failed po
    certificates for the tailnet.
 2. `tailscale serve --bg 8475` and `vouch install-ack-server`.
 3. `sudo /usr/local/bin/vouch setup-signer` to add the sudoers line.
-4. `sudo /usr/local/bin/vouch passkey webhook`, then write the same URL to `~/.vouch/discord_webhook` for
-   the gate's "needs your ack" messages.
+4. `sudo /usr/local/bin/vouch passkey webhook` with a webhook for the signer's announcements. Create a
+   second webhook, in a different channel, for the gate's "needs your ack" messages and write it to
+   `~/.vouch/discord_webhook`. That file is readable by agents running as the person, and a webhook URL
+   lets its holder post as, rename or delete the webhook, so the signer's webhook is never reused there.
 5. `sudo /usr/local/bin/vouch passkey add --label ipad`, open the link on the iPad; the same with
    `--label android`.
 6. `vouch secure` in each repo that should require signed acks.

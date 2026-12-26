@@ -25,6 +25,9 @@ var (
 	repoShape = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 )
 
+// ValidID reports whether id has the shape of a review id: no path separators or glob metacharacters.
+func ValidID(id string) bool { return idShape.MatchString(id) }
+
 func NewAckStatement(m Meta, at time.Time) AckStatement {
 	return AckStatement{V: 1, Repo: m.Repo.String(), Key: m.Key, HeadTree: m.HeadTree, BaseTree: m.BaseTree,
 		ReviewID: m.ID, SignedAt: at.UTC()}
@@ -44,7 +47,7 @@ func (s AckStatement) Validate() error {
 		return fmt.Errorf("statement key %q is not <12 hex>-<12 hex>", s.Key)
 	case !treeShape.MatchString(s.HeadTree) || !treeShape.MatchString(s.BaseTree):
 		return errors.New("statement trees are not object ids")
-	case !idShape.MatchString(s.ReviewID):
+	case !ValidID(s.ReviewID):
 		return fmt.Errorf("statement review id %q has unexpected characters", s.ReviewID)
 	case s.SignedAt.IsZero():
 		return errors.New("statement has no signed_at")

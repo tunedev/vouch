@@ -59,6 +59,20 @@ func TestClassify(t *testing.T) {
 		{"vouch repo set gate_severity minor", []Match{{RepoSet, "/w"}}},
 		{"env vouch repo unset ack_below", []Match{{RepoSet, "/w"}}},
 		{"vouch repo", nil},
+		{"sudo /usr/local/bin/vouch passkey add --label ipad", []Match{{Passkey, "/w"}}},
+		{"sudo vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"vouch passkey webhook", []Match{{Passkey, "/w"}}},
+		{"vouch passkey list", nil},
+		{"sudo -n vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"sudo -u root /usr/local/bin/vouch passkey add --label x", []Match{{Passkey, "/w"}}},
+		{"sudo -E -g wheel vouch passkey webhook", []Match{{Passkey, "/w"}}},
+		{"sudo --user=root vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"sudo -- vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"sudo -uroot vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"sudo -nu root vouch passkey remove abc", []Match{{Passkey, "/w"}}},
+		{"sudo -n vouch ack", []Match{{AckAction, "/w"}}},
+		{"sudo -u me env vouch rules accept", []Match{{RulesAccept, "/w"}}},
+		{"sudo -n git push", []Match{{Push, "/w"}}},
 	}
 	for _, c := range cases {
 		if got := Classify(c.cmd, "/w"); !reflect.DeepEqual(got, c.want) {
